@@ -348,7 +348,8 @@ export const VideoFactoryShell: React.FC<VideoFactoryShellProps> = ({
           {isOfflineRendering && videoProgress && (
             <div className="mt-auto rounded-lg border border-cyan-500/40 bg-[#0b1830] p-2.5 space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-black text-cyan-300">
+                <span className="inline-flex items-center gap-1.5 font-black text-cyan-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                   {videoProgress.batchTotal && videoProgress.batchTotal > 1
                     ? `Clip ${videoProgress.batchIndex}/${videoProgress.batchTotal}`
                     : 'Đang kết xuất Offline'}
@@ -363,10 +364,13 @@ export const VideoFactoryShell: React.FC<VideoFactoryShellProps> = ({
                   style={{ width: `${Math.max(2, Math.min(100, videoProgress.progressPct))}%` }}
                 />
               </div>
-              <div className="text-[10px] text-slate-300 truncate">{videoProgress.phaseLabel}</div>
+              <div className="text-[10px] text-slate-300 leading-snug break-words">{videoProgress.phaseLabel}</div>
               <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono-tabular">
                 <span>
                   {videoProgress.framesEncoded}/{videoProgress.totalFrames} fr
+                </span>
+                <span className="text-emerald-300">
+                  {videoProgress.renderFps ? `${videoProgress.renderFps} fps` : '...'}
                 </span>
                 <span>{videoProgress.estimatedSizeMb.toFixed(1)} MB</span>
               </div>

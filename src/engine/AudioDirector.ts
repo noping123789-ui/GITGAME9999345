@@ -177,7 +177,7 @@ export class AudioDirector {
   }
 
   private recordOfflineEvent(ev: Omit<RecordedDirectorAudioEvent, 'timeSec'>) {
-    if (!this.offlineClockFn || this.offlineEvents.length >= 60000) return;
+    if (!this.offlineClockFn || this.offlineEvents.length >= 180000) return;
     const tSec = Math.max(0, this.offlineClockFn());
     const key = `${ev.domain}:${ev.action}:${ev.skillId || ev.slot || ev.variant || ''}`;
     const prevT = this.offlineLastEventByKey.get(key) ?? -1;

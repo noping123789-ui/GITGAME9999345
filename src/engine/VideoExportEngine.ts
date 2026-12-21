@@ -295,7 +295,7 @@ export const DEFAULT_VIDEO_EXPORT_CONFIG: VideoExportConfig = {
   fps: 60,
   bitrateMbps: 16,
   audioMode: 'full_mix',
-  codec: 'auto',
+  codec: 'avc',
   container: 'mp4',
   exportMode: 'offline_webcodecs',
   clipDurationSec: 30,
@@ -310,7 +310,16 @@ export const RESOLUTION_DIMENSIONS: Record<VideoResolutionPreset, { w: number; h
   '8k': { w: 7680, h: 4320, label: '7680×4320 (8K UHD)' },
 };
 
-const CODEC_PRIORITY_MEDIA_RECORDER = [
+const CODEC_PRIORITY_MEDIA_RECORDER_AVC = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1,mp4a',
+  'video/webm;codecs=h264,opus',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+];
+
+const CODEC_PRIORITY_MEDIA_RECORDER_WEBM = [
   'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
   'video/webm',
@@ -318,11 +327,15 @@ const CODEC_PRIORITY_MEDIA_RECORDER = [
   'video/mp4;codecs=avc1,mp4a',
 ];
 
-export function selectSupportedCodec(): { mimeType: string; ext: 'mp4' | 'webm' } {
+export function selectSupportedCodec(prefCodec: VideoCodecFamily = 'avc'): { mimeType: string; ext: 'mp4' | 'webm' } {
   if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: 'video/webm', ext: 'webm' };
+    return { mimeType: 'video/mp4', ext: 'mp4' };
   }
-  for (const c of CODEC_PRIORITY_MEDIA_RECORDER) {
+  const list =
+    prefCodec === 'vp9' || prefCodec === 'vp8' || prefCodec === 'av1'
+      ? CODEC_PRIORITY_MEDIA_RECORDER_WEBM
+      : CODEC_PRIORITY_MEDIA_RECORDER_AVC;
+  for (const c of list) {
     try {
       if (MediaRecorder.isTypeSupported(c)) {
         return { mimeType: c, ext: c.startsWith('video/mp4') ? 'mp4' : 'webm' };
@@ -355,7 +368,16 @@ interface ResolvedWebCodecsVideo {
 
 const WEBCODECS_CANDIDATES: Record<Exclude<VideoCodecFamily, 'auto'>, string[]> = {
   // H.264 descending from Level 6.2 down to Level 3.1
-  avc: ['avc1.64003E', 'avc1.640034', 'avc1.640033', 'avc1.64002A', 'avc1.4D402A', 'avc1.4D401F', 'avc1.42E01F'],
+  avc: [
+    'avc1.64003E',
+    'avc1.640034',
+    'avc1.640033',
+    'avc1.64002A',
+    'avc1.4D402A',
+    'avc1.4D401F',
+    'avc1.42E01F',
+    'avc1.42001E',
+  ],
   hevc: ['hvc1.1.6.L183.B0', 'hev1.1.6.L153.B0', 'hvc1.1.6.L150.90', 'hvc1.1.6.L123.B0'],
   av1: ['av01.0.16M.08', 'av01.0.12M.08', 'av01.0.09M.08', 'av01.0.05M.08'],
   vp9: ['vp09.00.61.08', 'vp09.00.51.08', 'vp09.00.41.08', 'vp09.00.31.08'],
@@ -495,10 +517,10 @@ async function openOpfsTempWritable(filename: string): Promise<{
   fileHandle: FileSystemFileHandle;
   writable: FileSystemWritableFileStream;
 } | null> {
-  try {
-    if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
-      return null;
-    }
+  if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
+    return null;
+  }
+  const opfsWork = (async () => {
     const root = await navigator.storage.getDirectory();
     // Clean stale temp files from prior exports so disk quota stays free
     const dirIter = (root as unknown as { keys?: () => AsyncIterable<string> }).keys;
@@ -518,6 +540,13 @@ async function openOpfsTempWritable(filename: string): Promise<{
     const fileHandle = await root.getFileHandle(`${OPFS_TEMP_PREFIX}${filename}`, { create: true });
     const writable = await fileHandle.createWritable();
     return { fileHandle, writable };
+  })();
+
+  try {
+    return await Promise.race([
+      opfsWork,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+    ]);
   } catch {
     return null;
   }
@@ -2688,15 +2717,18 @@ export class VideoExportEngine {
       this.offlinePhaseLabel = `Đang tổng hợp giọng đọc TTS (${this.ttsConfig.provider})...`;
       opts.onProgress?.(this.getStatus(opts.director));
       try {
-        const ttsRes = await synthesizeTtsSegmentsOffline(
-          this.ttsConfig,
-          (done, total) => {
-            this.offlinePhaseLabel = `Đang tổng hợp giọng đọc TTS (${done}/${total})...`;
-            opts.onProgress?.(this.getStatus(opts.director));
-          },
-          { perLineTimeoutMs: 9000, tolerateErrors: true },
-        );
-        ttsSegments = ttsRes.segments;
+        const ttsRes = await Promise.race([
+          synthesizeTtsSegmentsOffline(
+            this.ttsConfig,
+            (done, total) => {
+              this.offlinePhaseLabel = `Đang tổng hợp giọng đọc TTS (${done}/${total})...`;
+              opts.onProgress?.(this.getStatus(opts.director));
+            },
+            { perLineTimeoutMs: 7000, tolerateErrors: true },
+          ),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 20_000)),
+        ]);
+        if (ttsRes) ttsSegments = ttsRes.segments;
       } catch (ttsErr) {
         console.warn('[VideoExportEngine] Pre-export TTS warning (continuing with game audio):', ttsErr);
       }
@@ -2761,8 +2793,14 @@ export class VideoExportEngine {
       const filename = `omega-realm-${this.config.resolution}-${fps}fps-${activeVideo.family}-${exportStamp}.${ext}`;
 
       let finalizedBlob: Blob | null = null;
+      const estimatedTotalBytes = Math.round((bitrateBps / 8) * this.config.clipDurationSec);
       const useDiskOrPaged = this.config.clipDurationSec > 90;
-      if (useDiskOrPaged) {
+      const shouldUseOpfs =
+        this.config.clipDurationSec > 300 || estimatedTotalBytes > 750 * 1024 * 1024;
+      if (shouldUseOpfs) {
+        this.offlinePhaseLabel = 'Đang khởi tạo bộ nhớ tạm OPFS...';
+        opts.onProgress?.(this.getStatus(opts.director));
+        await this.yieldToBrowserFrame();
         opfsSession = await openOpfsTempWritable(filename);
       }
       if (this.config.clipDurationSec > 900 && !opfsSession) {
@@ -2890,7 +2928,7 @@ export class VideoExportEngine {
         for (const w of copy) w();
       };
       const totalAudioFrames = Math.max(1024, Math.round(totalPlannedSec * audioSampleRate));
-      const windowSec = totalPlannedSec > 90 ? 60 : totalPlannedSec;
+      const windowSec = totalPlannedSec > 60 ? 30 : totalPlannedSec;
       const framesPerWindow = Math.max(1, Math.round(windowSec * fps));
       const totalWindows = Math.max(1, Math.ceil(totalFrames / framesPerWindow));
       const audioChunkFrames = 2048;
@@ -2991,6 +3029,9 @@ export class VideoExportEngine {
                 voiceGain: Math.max(0.85, this.ttsConfig.voiceGain),
                 duckingStrength: Math.max(0.55, this.ttsConfig.duckingStrength),
               };
+              this.offlinePhaseLabel = `Đang tạo lời bình BLV đoạn ${winIdx + 1}/${totalWindows}...`;
+              opts.onProgress?.(this.getStatus(opts.director));
+              await this.yieldToBrowserFrame();
               const autoRes = await Promise.race([
                 synthesizeTtsSegmentsOffline(autoTtsCfg, undefined, {
                   maxLines: filteredLines.length,
@@ -3009,26 +3050,40 @@ export class VideoExportEngine {
           }
         }
 
-        this.offlinePhaseLabel =
+        const audioBaseLabel =
           totalWindows > 1
-            ? `Đang ghép âm thanh đoạn ${winIdx + 1}/${totalWindows} (${formatClockTime(winStartSec)} – ${formatClockTime(winStartSec + winDurSec)})...`
-            : `Đang kết xuất OfflineAudioContext ${audioSampleRate}Hz (${directorEvents.length} SFX · ${bankSamples.length} mẫu /AUDIO/ · ${windowTtsSegments.length} thoại)...`;
+            ? `Đang ghép âm thanh đoạn ${winIdx + 1}/${totalWindows} (${formatClockTime(winStartSec)} – ${formatClockTime(winStartSec + winDurSec)})`
+            : `Đang kết xuất OfflineAudioContext ${audioSampleRate}Hz (${directorEvents.length} SFX · ${bankSamples.length} mẫu /AUDIO/ · ${windowTtsSegments.length} thoại)`;
+        this.offlinePhaseLabel = `${audioBaseLabel}...`;
         opts.onProgress?.(this.getStatus(opts.director));
+        await this.yieldToBrowserFrame();
 
-        const audioBuf = await this.renderSynchronizedOfflineAudioWindow(
-          winStartSec,
-          winDurSec,
-          totalPlannedSec,
-          audioSampleRate,
-          cues,
-          directorEvents,
-          bankSamples,
-          weatherMode,
-          opts.director,
-          this.config.audioMode,
-          windowTtsSegments,
-          telemetry,
-        );
+        const audioRenderStartMs = performance.now();
+        const audioHeartbeat = window.setInterval(() => {
+          const sec = Math.max(1, Math.round((performance.now() - audioRenderStartMs) / 1000));
+          this.offlinePhaseLabel = `${audioBaseLabel} (${sec}s)...`;
+          opts.onProgress?.(this.getStatus(opts.director));
+        }, 500);
+
+        let audioBuf: AudioBuffer | null = null;
+        try {
+          audioBuf = await this.renderSynchronizedOfflineAudioWindow(
+            winStartSec,
+            winDurSec,
+            totalPlannedSec,
+            audioSampleRate,
+            cues,
+            directorEvents,
+            bankSamples,
+            weatherMode,
+            opts.director,
+            this.config.audioMode,
+            windowTtsSegments,
+            telemetry,
+          );
+        } finally {
+          window.clearInterval(audioHeartbeat);
+        }
 
         if (!audioBuf) {
           throw new Error(`Không dựng được bộ đệm âm thanh OfflineAudioContext ở đoạn ${winIdx + 1}/${totalWindows}.`);
@@ -3039,6 +3094,8 @@ export class VideoExportEngine {
         const availableLen = audioBuf.length;
 
         // Emit exact winFrames samples (zero-padding any 1-2 sample rounding shortfall) for zero drift across 1h+
+        const totalChunks = Math.max(1, Math.ceil(winFrames / audioChunkFrames));
+        let chunkIdx = 0;
         for (let offset = 0; offset < winFrames; offset += audioChunkFrames) {
           if (this.offlineStopRequested || audioEncoderError) break;
           if (audioEncoder.state !== 'configured') {
@@ -3066,11 +3123,18 @@ export class VideoExportEngine {
           audioEncoder.encode(aData);
           aData.close();
           encodedAudioSamples += count;
+          chunkIdx++;
+          if (chunkIdx % 48 === 0) {
+            if (chunkIdx % 144 === 0) {
+              const pct = Math.min(99, Math.round((chunkIdx / totalChunks) * 100));
+              this.offlinePhaseLabel = `Đang mã hóa âm thanh đoạn ${winIdx + 1}/${totalWindows} (${pct}%)...`;
+              opts.onProgress?.(this.getStatus(opts.director));
+            }
+            await this.yieldToBrowserFrame();
+          }
         }
 
-        if (totalWindows > 1) {
-          await this.yieldToBrowserFrame();
-        }
+        await this.yieldToBrowserFrame();
         this.offlinePhaseLabel = basePhaseLabel;
       };
 
@@ -3088,7 +3152,11 @@ export class VideoExportEngine {
         if (this.offlineStopRequested || encoderFailure || audioEncoderError) break;
 
         // Backpressure pipeline: wait for ondequeue until encodeQueueSize <= 4 (cleanly detaching timed-out waiters)
+        const waitStartedMs = performance.now();
         while (videoEncoder.encodeQueueSize > 4 && !this.offlineStopRequested && !encoderFailure) {
+          if (videoEncoder.state !== 'configured') {
+            throw new Error('Bộ mã hóa hình ảnh dừng bất ngờ trong khi xuất video.');
+          }
           await new Promise<void>((resolve) => {
             let settled = false;
             const onDequeue = () => {
@@ -3106,6 +3174,14 @@ export class VideoExportEngine {
             }, 12);
             dequeueWaiters.push(onDequeue);
           });
+          if (performance.now() - waitStartedMs > 250) {
+            opts.onProgress?.(this.getStatus(opts.director));
+            await this.yieldToBrowserFrame();
+          }
+          if (performance.now() - waitStartedMs > 15_000) {
+            console.warn('[VideoExportEngine] VideoEncoder queue waited >15s; continuing cautiously.');
+            break;
+          }
         }
         if (this.offlineStopRequested || encoderFailure || audioEncoderError) break;
 
@@ -3250,7 +3326,12 @@ export class VideoExportEngine {
       if (mp4Muxer && mp4Target) {
         mp4Muxer.finalize();
         if (opfsSession) {
-          await opfsSession.writable.close();
+          await Promise.race([
+            opfsSession.writable.close(),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error('Đóng bộ nhớ tạm OPFS quá thời gian.')), 20_000),
+            ),
+          ]);
           finalizedBlob = await opfsSession.fileHandle.getFile();
           opfsSession = null;
         } else if (mp4Collector) {
@@ -3261,7 +3342,12 @@ export class VideoExportEngine {
       } else if (webmMuxer && webmTarget) {
         webmMuxer.finalize();
         if (opfsSession) {
-          await opfsSession.writable.close();
+          await Promise.race([
+            opfsSession.writable.close(),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error('Đóng bộ nhớ tạm OPFS quá thời gian.')), 20_000),
+            ),
+          ]);
           finalizedBlob = await opfsSession.fileHandle.getFile();
           opfsSession = null;
         } else if (webmCollector) {
