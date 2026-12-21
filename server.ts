@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { spawnSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
@@ -649,6 +650,22 @@ async function synthesizeOmniVoiceTts(
 }
 
 async function startServer() {
+  // Auto-restore runtime AUDIO (523 .ogg + metadata) & DIALOGUE/categories (21,500 lines) on fresh GitHub clones
+  const audioIndexPath = path.resolve(__dirname, 'AUDIO', 'METADATA', 'audio_bank_index.json');
+  const dialogueCatsPath = path.resolve(__dirname, 'DIALOGUE', 'categories');
+  const setupScriptPath = path.resolve(__dirname, 'scripts', 'setup_assets.mjs');
+  const needsAssets =
+    !fs.existsSync(audioIndexPath) ||
+    !fs.existsSync(dialogueCatsPath) ||
+    fs.readdirSync(dialogueCatsPath).filter((f) => f.endsWith('.json')).length < 16;
+  if (needsAssets && fs.existsSync(setupScriptPath)) {
+    spawnSync(process.execPath, [setupScriptPath], {
+      cwd: __dirname,
+      stdio: 'inherit',
+      shell: false,
+    });
+  }
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
