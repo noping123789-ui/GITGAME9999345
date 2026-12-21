@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Heavy runtime cache & script-generated assets (keep scripts/ so they can be rebuilt anytime)
+.tts_cache/
+AUDIO/
+DIALOGUE/categories/
+public/assets/aistudio/

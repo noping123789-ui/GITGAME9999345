@@ -1,0 +1,350 @@
+{
+  "version": "3.0.0",
+  "generatedAt": "2026-12-20T23:52:09.368Z",
+  "totalLines": 21500,
+  "uniqueTexts": 21500,
+  "languages": {
+    "vi": 17200,
+    "en": 4300
+  },
+  "genders": {
+    "male": 12900,
+    "female": 8600
+  },
+  "voiceProfilesCount": 50,
+  "maleVoicesCount": 28,
+  "femaleVoicesCount": 22,
+  "conversationChainsCount": 300,
+  "emotionCounts": {
+    "defiant": 2886,
+    "confident": 2714,
+    "sarcastic": 1728,
+    "excited": 3143,
+    "anger": 3008,
+    "hatred": 699,
+    "teasing": 1552,
+    "panic": 1546,
+    "despair": 834,
+    "rage": 2259,
+    "celebration": 920,
+    "pain": 211
+  },
+  "profanityCounts": {
+    "0": 20866,
+    "1": 634,
+    "2": 0,
+    "3": 0
+  },
+  "categories": [
+    {
+      "id": "taunt_insult",
+      "labelVi": "Khích lệ, khiêu khích đối đầu",
+      "file": "/DIALOGUE/categories/taunt_insult.json",
+      "targetCount": 2000,
+      "actualCount": 2000,
+      "viCount": 1600,
+      "enCount": 400,
+      "maleCount": 1200,
+      "femaleCount": 800,
+      "sizeBytes": 1689040,
+      "sha256": "8a3e066d6d262e15",
+      "events": [
+        "PLAYER_SEE_ENEMY",
+        "PLAYER_ATTACK_START",
+        "ALLY_ARGUMENT"
+      ],
+      "priority": 4
+    },
+    {
+      "id": "chase_flee",
+      "labelVi": "Truy đuổi, rút lui",
+      "file": "/DIALOGUE/categories/chase_flee.json",
+      "targetCount": 1500,
+      "actualCount": 1500,
+      "viCount": 1200,
+      "enCount": 300,
+      "maleCount": 900,
+      "femaleCount": 600,
+      "sizeBytes": 1308296,
+      "sha256": "6f928ed2e388a0ed",
+      "events": [
+        "PLAYER_START_CHASE",
+        "PLAYER_TARGET_ESCAPES",
+        "PLAYER_CATCH_TARGET",
+        "PLAYER_LOW_HEALTH"
+      ],
+      "priority": 3
+    },
+    {
+      "id": "mass_brawl",
+      "labelVi": "Giao tranh tổng, hỗn chiến đông người",
+      "file": "/DIALOGUE/categories/mass_brawl.json",
+      "targetCount": 2000,
+      "actualCount": 2000,
+      "viCount": 1600,
+      "enCount": 400,
+      "maleCount": 1200,
+      "femaleCount": 800,
+      "sizeBytes": 1778142,
+      "sha256": "54b5f2567c05f30e",
+      "events": [
+        "MASS_BATTLE_START",
+        "MASS_BATTLE_CHAOS",
+        "ARMY_CHARGE"
+      ],
+      "priority": 4
+    },
+    {
+      "id": "boss_fight",
+      "labelVi": "Đánh Boss lớn",
+      "file": "/DIALOGUE/categories/boss_fight.json",
+      "targetCount": 2000,
+      "actualCount": 2000,
+      "viCount": 1600,
+      "enCount": 400,
+      "maleCount": 1200,
+      "femaleCount": 800,
+      "sizeBytes": 1738353,
+      "sha256": "2abcd6b2a650308e",
+      "events": [
+        "BOSS_SPAWN",
+        "BOSS_ROAR",
+        "BOSS_ATTACK",
+        "BOSS_RAGE",
+        "BOSS_LOW_HEALTH",
+        "BOSS_DEFEATED"
+      ],
+      "priority": 2
+    },
+    {
+      "id": "ally_call",
+      "labelVi": "Phối hợp, gọi đồng đội",
+      "file": "/DIALOGUE/categories/ally_call.json",
+      "targetCount": 1500,
+      "actualCount": 1500,
+      "viCount": 1200,
+      "enCount": 300,
+      "maleCount": 900,
+      "femaleCount": 600,
+      "sizeBytes": 1307078,
+      "sha256": "a52eabd4d2e9b326",
+      "events": [
+        "ALLY_CALL_HELP",
+        "ALLY_RESCUE",
+        "ALLY_ABANDONED"
+      ],
+      "priority": 1
+    },
+    {
+      "id": "revenge_provoke",
+      "labelVi": "Trả kèo, tái đấu đầy duyên nợ",
+      "file": "/DIALOGUE/categories/revenge_provoke.json",
+      "targetCount": 1500,
+      "actualCount": 1500,
+      "viCount": 1200,
+      "enCount": 300,
+      "maleCount": 900,
+      "femaleCount": 600,
+      "sizeBytes": 1353786,
+      "sha256": "f0bd98a9cf2645b3",
+      "events": [
+        "PLAYER_SEE_ENEMY",
+        "ALLY_ARGUMENT",
+        "PLAYER_KILL_ENEMY"
+      ],
+      "priority": 4
+    },
+    {
+      "id": "hurt_pain",
+      "labelVi": "Phản ứng trúng đòn, sát thương cao",
+      "file": "/DIALOGUE/categories/hurt_pain.json",
+      "targetCount": 1200,
+      "actualCount": 1200,
+      "viCount": 960,
+      "enCount": 240,
+      "maleCount": 720,
+      "femaleCount": 480,
+      "sizeBytes": 1036637,
+      "sha256": "3fd13db409da44ff",
+      "events": [
+        "PLAYER_GET_HIT",
+        "PLAYER_LOW_HEALTH"
+      ],
+      "priority": 4
+    },
+    {
+      "id": "death_revive",
+      "labelVi": "Hạ màn, thất bại, hồi sinh trở lại",
+      "file": "/DIALOGUE/categories/death_revive.json",
+      "targetCount": 800,
+      "actualCount": 800,
+      "viCount": 640,
+      "enCount": 160,
+      "maleCount": 480,
+      "femaleCount": 320,
+      "sizeBytes": 708217,
+      "sha256": "2aeaf1e94ba557dd",
+      "events": [
+        "PLAYER_DEATH",
+        "PLAYER_REVIVE",
+        "DEFEAT"
+      ],
+      "priority": 3
+    },
+    {
+      "id": "kill_steal",
+      "labelVi": "Tranh công, pha kết liễu bất ngờ",
+      "file": "/DIALOGUE/categories/kill_steal.json",
+      "targetCount": 1000,
+      "actualCount": 1000,
+      "viCount": 800,
+      "enCount": 200,
+      "maleCount": 600,
+      "femaleCount": 400,
+      "sizeBytes": 895324,
+      "sha256": "d0b1b7839409a89c",
+      "events": [
+        "ALLY_STEAL_KILL",
+        "PLAYER_KILL_ENEMY",
+        "ALLY_ARGUMENT"
+      ],
+      "priority": 4
+    },
+    {
+      "id": "skills_ultimate",
+      "labelVi": "Tuyệt kỹ, chuỗi combo mãn nhãn",
+      "file": "/DIALOGUE/categories/skills_ultimate.json",
+      "targetCount": 1200,
+      "actualCount": 1200,
+      "viCount": 960,
+      "enCount": 240,
+      "maleCount": 720,
+      "femaleCount": 480,
+      "sizeBytes": 1086582,
+      "sha256": "fc55e0c494cbea68",
+      "events": [
+        "PLAYER_ATTACK_START",
+        "PLAYER_SPIN_ATTACK",
+        "PLAYER_ATTACK_HIT"
+      ],
+      "priority": 3
+    },
+    {
+      "id": "fly_jump_dash",
+      "labelVi": "Bay lượn, nhào lộn, né chiêu nhanh",
+      "file": "/DIALOGUE/categories/fly_jump_dash.json",
+      "targetCount": 1000,
+      "actualCount": 1000,
+      "viCount": 800,
+      "enCount": 200,
+      "maleCount": 600,
+      "femaleCount": 400,
+      "sizeBytes": 886832,
+      "sha256": "a74e559dacaba21a",
+      "events": [
+        "PLAYER_JUMP",
+        "PLAYER_FLY",
+        "PLAYER_DASH",
+        "PLAYER_DODGE"
+      ],
+      "priority": 5
+    },
+    {
+      "id": "siege_war",
+      "labelVi": "Công thành, tranh cứ điểm lớn",
+      "file": "/DIALOGUE/categories/siege_war.json",
+      "targetCount": 1000,
+      "actualCount": 1000,
+      "viCount": 800,
+      "enCount": 200,
+      "maleCount": 600,
+      "femaleCount": 400,
+      "sizeBytes": 889425,
+      "sha256": "e0b8d560e0db3651",
+      "events": [
+        "SIEGE_GATE_BREAK",
+        "ARMY_CHARGE",
+        "MASS_BATTLE_START"
+      ],
+      "priority": 2
+    },
+    {
+      "id": "victory_celebrate",
+      "labelVi": "Chiến thắng, tổng kết cùng người xem",
+      "file": "/DIALOGUE/categories/victory_celebrate.json",
+      "targetCount": 800,
+      "actualCount": 800,
+      "viCount": 640,
+      "enCount": 160,
+      "maleCount": 480,
+      "femaleCount": 320,
+      "sizeBytes": 732821,
+      "sha256": "ace6e88398f0e655",
+      "events": [
+        "VICTORY",
+        "BOSS_DEFEATED"
+      ],
+      "priority": 2
+    },
+    {
+      "id": "comedy_roast",
+      "labelVi": "Hài hước, cà khịa nhẹ cùng kênh chat",
+      "file": "/DIALOGUE/categories/comedy_roast.json",
+      "targetCount": 1500,
+      "actualCount": 1500,
+      "viCount": 1200,
+      "enCount": 300,
+      "maleCount": 900,
+      "femaleCount": 600,
+      "sizeBytes": 1356787,
+      "sha256": "b12de447398f1237",
+      "events": [
+        "PLAYER_ATTACK_MISS",
+        "PLAYER_DODGE",
+        "ALLY_ARGUMENT"
+      ],
+      "priority": 5
+    },
+    {
+      "id": "free_banter",
+      "labelVi": "Trò chuyện tự nhiên với người xem",
+      "file": "/DIALOGUE/categories/free_banter.json",
+      "targetCount": 1500,
+      "actualCount": 1500,
+      "viCount": 1200,
+      "enCount": 300,
+      "maleCount": 900,
+      "femaleCount": 600,
+      "sizeBytes": 1367735,
+      "sha256": "217b3d25d2011227",
+      "events": [
+        "PLAYER_SEE_ENEMY",
+        "ALLY_CALL_HELP",
+        "ALLY_ARGUMENT",
+        "MASS_BATTLE_START"
+      ],
+      "priority": 5
+    },
+    {
+      "id": "special_situation",
+      "labelVi": "Khoảnh khắc cao trào đặc biệt",
+      "file": "/DIALOGUE/categories/special_situation.json",
+      "targetCount": 1000,
+      "actualCount": 1000,
+      "viCount": 800,
+      "enCount": 200,
+      "maleCount": 600,
+      "femaleCount": 400,
+      "sizeBytes": 927599,
+      "sha256": "e9dda4bf2f36d67f",
+      "events": [
+        "BOSS_SPAWN",
+        "BOSS_RAGE",
+        "SIEGE_GATE_BREAK",
+        "MASS_BATTLE_CHAOS",
+        "VICTORY"
+      ],
+      "priority": 2
+    }
+  ]
+}
