@@ -341,7 +341,6 @@ export function createRenderPipeline(
     speed: 14 + Math.random() * 14,
     phase: Math.random() * Math.PI * 2,
   }));
-  const weatherDummy = new THREE.Object3D();
 
   const fog = new THREE.FogExp2(TOD_PRESETS.day.horizon, TOD_PRESETS.day.fogDensity);
   scene.fog = fog;
@@ -513,8 +512,8 @@ export function createRenderPipeline(
     godRaysGroup.position.set(x, 0, z);
     if (
       Number.isNaN(lastShadowSunX) ||
-      Math.abs(x - lastShadowSunX) >= 2.5 ||
-      Math.abs(z - lastShadowSunZ) >= 2.5
+      Math.abs(x - lastShadowSunX) >= 5.0 ||
+      Math.abs(z - lastShadowSunZ) >= 5.0
     ) {
       shadowPosDirty = true;
     }
@@ -563,36 +562,88 @@ export function createRenderPipeline(
     const count = Math.max(8, Math.round(baseCount * adaptiveBudget.particleCapRatio));
     weatherInst.count = count;
 
+    const wArr = weatherInst.instanceMatrix.array as Float32Array;
     for (let i = 0; i < count; i++) {
       const s = weatherSeeds[i];
+      const o = i * 16;
       if (isRain) {
         s.oy -= s.speed * 1.45 * dt * 2;
         s.ox -= 4.2 * dt * 2;
         if (s.oy < 0) s.oy += 34;
         if (s.ox < -45) s.ox += 90;
-        weatherDummy.position.set(focusX + s.ox, focusY + s.oy, focusZ + s.oz);
-        weatherDummy.rotation.set(0, 0, 0.22);
-        weatherDummy.scale.set(0.55, 1.45, 0.55);
+        const cz = Math.cos(0.22);
+        const sz = Math.sin(0.22);
+        wArr[o] = cz * 0.55;
+        wArr[o + 1] = sz * 0.55;
+        wArr[o + 2] = 0;
+        wArr[o + 3] = 0;
+        wArr[o + 4] = -sz * 1.45;
+        wArr[o + 5] = cz * 1.45;
+        wArr[o + 6] = 0;
+        wArr[o + 7] = 0;
+        wArr[o + 8] = 0;
+        wArr[o + 9] = 0;
+        wArr[o + 10] = 0.55;
+        wArr[o + 11] = 0;
+        wArr[o + 12] = focusX + s.ox;
+        wArr[o + 13] = focusY + s.oy;
+        wArr[o + 14] = focusZ + s.oz;
+        wArr[o + 15] = 1;
       } else if (isAsh) {
         s.oy -= s.speed * 0.24 * dt * 2;
         s.ox += Math.sin(elapsed * 1.5 + s.phase) * 2.2 * dt * 2;
         if (s.oy < 0) s.oy += 32;
-        weatherDummy.position.set(focusX + s.ox, focusY + s.oy, focusZ + s.oz);
-        weatherDummy.rotation.set(elapsed + s.phase, elapsed * 0.8, 0);
-        weatherDummy.scale.set(1.6, 0.16, 1.6);
+        const rx = elapsed + s.phase;
+        const ry = elapsed * 0.8;
+        const cx = Math.cos(rx);
+        const sx = Math.sin(rx);
+        const cy = Math.cos(ry);
+        const sy = Math.sin(ry);
+        wArr[o] = cy * 1.6;
+        wArr[o + 1] = sx * sy * 1.6;
+        wArr[o + 2] = -cx * sy * 1.6;
+        wArr[o + 3] = 0;
+        wArr[o + 4] = 0;
+        wArr[o + 5] = cx * 0.16;
+        wArr[o + 6] = sx * 0.16;
+        wArr[o + 7] = 0;
+        wArr[o + 8] = sy * 1.6;
+        wArr[o + 9] = -sx * cy * 1.6;
+        wArr[o + 10] = cx * cy * 1.6;
+        wArr[o + 11] = 0;
+        wArr[o + 12] = focusX + s.ox;
+        wArr[o + 13] = focusY + s.oy;
+        wArr[o + 14] = focusZ + s.oz;
+        wArr[o + 15] = 1;
       } else {
         const bob = Math.sin(elapsed * 1.3 + s.phase) * 0.6;
-        weatherDummy.position.set(
-          focusX + s.ox * 0.75 + Math.cos(elapsed * 0.5 + s.phase) * 1.2,
-          focusY + 1.5 + (s.oy % 16) + bob,
-          focusZ + s.oz * 0.75,
-        );
-        weatherDummy.rotation.set(elapsed + s.phase, elapsed * 0.5, 0);
-        weatherDummy.scale.setScalar(weatherMode === 'eclipse' ? 1.5 : 0.9);
+        const rx = elapsed + s.phase;
+        const ry = elapsed * 0.5;
+        const sc = weatherMode === 'eclipse' ? 1.5 : 0.9;
+        const cx = Math.cos(rx);
+        const sx = Math.sin(rx);
+        const cy = Math.cos(ry);
+        const sy = Math.sin(ry);
+        wArr[o] = cy * sc;
+        wArr[o + 1] = sx * sy * sc;
+        wArr[o + 2] = -cx * sy * sc;
+        wArr[o + 3] = 0;
+        wArr[o + 4] = 0;
+        wArr[o + 5] = cx * sc;
+        wArr[o + 6] = sx * sc;
+        wArr[o + 7] = 0;
+        wArr[o + 8] = sy * sc;
+        wArr[o + 9] = -sx * cy * sc;
+        wArr[o + 10] = cx * cy * sc;
+        wArr[o + 11] = 0;
+        wArr[o + 12] = focusX + s.ox * 0.75 + Math.cos(elapsed * 0.5 + s.phase) * 1.2;
+        wArr[o + 13] = focusY + 1.5 + (s.oy % 16) + bob;
+        wArr[o + 14] = focusZ + s.oz * 0.75;
+        wArr[o + 15] = 1;
       }
-      weatherDummy.updateMatrix();
-      weatherInst.setMatrixAt(i, weatherDummy.matrix);
     }
+    weatherInst.instanceMatrix.clearUpdateRanges();
+    weatherInst.instanceMatrix.addUpdateRange(0, count * 16);
     weatherInst.instanceMatrix.needsUpdate = true;
   };
 
@@ -677,9 +728,13 @@ export function createRenderPipeline(
       composer.setPixelRatio(dpr);
       composer.setSize(safeW, safeH);
       const bloomDiv = currentQuality === 'cinematic' ? 2.5 : 3;
-      const bw = Math.min(640, Math.max(1, Math.floor(safeW / bloomDiv)));
-      const bh = Math.min(360, Math.max(1, Math.floor(safeH / bloomDiv)));
+      const maxBw = currentQuality === 'cinematic' ? 640 : 512;
+      const maxBh = currentQuality === 'cinematic' ? 360 : 288;
+      const bw = Math.min(maxBw, Math.max(1, Math.floor(safeW / bloomDiv)));
+      const bh = Math.min(maxBh, Math.max(1, Math.floor(safeH / bloomDiv)));
+      // UnrealBloomPass.setSize divides width/height by 2 for mip 0; resolution.set alone is a no-op!
       bloomPass?.resolution.set(bw, bh);
+      bloomPass?.setSize(bw * 2, bh * 2);
     }
     lastViewportW = -1;
     lastViewportH = -1;
@@ -1002,15 +1057,16 @@ export function createRenderPipeline(
       if (!offlineBypassComposer) {
         composer.setPixelRatio(1);
         composer.setSize(glW, glH);
-        bloomPass?.resolution.set(
-          Math.max(1, Math.min(960, Math.floor(glW / 2))),
-          Math.max(1, Math.min(540, Math.floor(glH / 2))),
-        );
+        const obw = Math.max(1, Math.min(640, Math.floor(glW / 3)));
+        const obh = Math.max(1, Math.min(360, Math.floor(glH / 3)));
+        bloomPass?.resolution.set(obw, obh);
+        bloomPass?.setSize(obw * 2, obh * 2);
       } else {
         // Free VRAM held by unused HalfFloat composer/bloom targets during direct rendering
         composer.setPixelRatio(1);
         composer.setSize(16, 16);
         bloomPass?.resolution.set(4, 4);
+        bloomPass?.setSize(8, 8);
       }
     }
     if (renderer.shadowMap.enabled) {

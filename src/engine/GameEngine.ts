@@ -253,6 +253,88 @@ export class GameEngine {
   private readonly _zeroVec = new THREE.Vector3();
   private readonly _heroColorCache = new WeakMap<FighterRuntime, { primary: number; accent: number; aura: number }>();
   private readonly _lodOrder: Array<{ f: FighterRuntime; distSq: number }> = [];
+  private _lodOrderCount = 0;
+  private readonly _aiDamageCb = (
+    tId: string,
+    dmg: number,
+    kDir: THREE.Vector3,
+    kForce: number,
+    eff: Parameters<GameEngine['applyDamageToAnyTarget']>[4],
+    crit: boolean,
+    atk: FighterRuntime,
+    hitZone?: Parameters<GameEngine['applyDamageToAnyTarget']>[9],
+    hitWorldPos?: Parameters<GameEngine['applyDamageToAnyTarget']>[10],
+  ) => this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, atk, atk.team, false, hitZone, hitWorldPos);
+  private readonly _battlefieldHitCb = (fId: string, dmg: number) => {
+    const hitF = this._fighterById.get(fId);
+    if (!hitF || hitF.dead) return;
+    this.applyDamageToAnyTarget(fId, dmg, this._trapKnockVec, 0, 'none', false, null, 'monster');
+    if (hitF.isPlayer && dmg > 0) {
+      this.emitFloatingNumber(hitF.pos, `-${Math.round(dmg)}`, 'playerHit', 2.4);
+    }
+  };
+  private readonly _summonDamageCb = (
+    tId: string,
+    dmg: number,
+    kDir: THREE.Vector3,
+    kForce: number,
+    eff: Parameters<GameEngine['applyDamageToAnyTarget']>[4],
+    crit: boolean,
+    ownerId: string,
+    team: 'teamA' | 'teamB' | 'monster',
+  ) => {
+    const owner = this._fighterById.get(ownerId) || null;
+    this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, owner, team);
+  };
+  private readonly _legionClashCb = (x: number, y: number, z: number) => {
+    this.audio.director.playLegionClash({ x, y, z });
+  };
+  private readonly _vfxTargetLookup = (id: string) => {
+    const tg = this._targetById.get(id);
+    if (!tg || tg.dead) return null;
+    return tg.isBoss && tg.headPos ? tg.headPos : tg.pos;
+  };
+  private readonly _invasionCallbacks = {
+    onDamageTarget: (
+      tId: string,
+      dmg: number,
+      kDir: THREE.Vector3,
+      kForce: number,
+      eff: Parameters<GameEngine['applyDamageToAnyTarget']>[4],
+      crit: boolean,
+      _name: string,
+      team: 'teamA' | 'teamB' | 'monster',
+      attackerIsBoss?: boolean,
+    ) => this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, null, team, Boolean(attackerIsBoss)),
+    onMonsterKilled: () => {},
+    onPlaySfx: (k: Parameters<GameEngine['dispatchSfx']>[0], wPos?: THREE.Vector3) => this.dispatchSfx(k, wPos),
+    onBossAudio: (
+      stage: Parameters<GameEngine['audio']['director']['playBossAudio']>[0],
+      kind: Parameters<GameEngine['audio']['director']['playBossAudio']>[1],
+      isBoss: boolean,
+      wPos: Parameters<GameEngine['audio']['director']['playBossAudio']>[3],
+    ) => this.audio.director.playBossAudio(stage, kind, isBoss, wPos),
+    onLandImpact: (x: number, y: number, z: number, isBoss: boolean) => {
+      const refX = this.camera.position.x;
+      const refZ = this.camera.position.z;
+      const dSq = (refX - x) ** 2 + (refZ - z) ** 2;
+      if (isBoss) {
+        this.triggerShake(0.28, 0.22, { x, y, z });
+        this.audio.director.playMovementAction('meteor_landing', undefined, {
+          worldPos: { x, y, z },
+          bypassCulling: dSq < 68 * 68,
+        });
+        this.pushOfflineAudioCue('explosion', 1.0, { x, y, z });
+        this.audio.director.playBossAudio('intro', 'ancient_boss', true, { x, y, z });
+      } else if (dSq < 52 * 52) {
+        this.audio.director.playMovementAction('heavy_landing', undefined, {
+          worldPos: { x, y, z },
+          bypassCulling: dSq < 28 * 28,
+        });
+        this.pushOfflineAudioCue('explosion', 0.82, { x, y, z });
+      }
+    },
+  };
   private readonly _nearbyFightersPool: Array<{ f: FighterRuntime; dSq: number }> = [];
   private readonly _streamScorePool: Array<{ f: FighterRuntime; heat: number }> = [];
   private readonly _top10Pool: FighterRuntime[] = [];
@@ -3350,17 +3432,72 @@ export class GameEngine {
   private rebuildTargetsCache() {
     this._targetsCache.length = 0;
     this._targetsGrid.clear();
-    this._targetById.clear();
-    this._fighterById.clear();
-    this._invMonsterById.clear();
-    this._legacyEnemyById.clear();
+
+    const fLen = this.fighters.length;
+    const mLen = this.invasion.monsters.length;
+    const eLen = this.enemies.enemies.length;
+
+    let fighterMapDirty = this._fighterById.size !== fLen;
+    if (!fighterMapDirty) {
+      for (let i = 0; i < fLen; i++) {
+        const f = this.fighters[i];
+        if (this._fighterById.get(f.id) !== f) {
+          fighterMapDirty = true;
+          break;
+        }
+      }
+    }
+    if (fighterMapDirty) {
+      this._fighterById.clear();
+      for (let i = 0; i < fLen; i++) {
+        const f = this.fighters[i];
+        this._fighterById.set(f.id, f);
+      }
+    }
+
+    let invMapDirty = this._invMonsterById.size !== mLen;
+    if (!invMapDirty) {
+      for (let i = 0; i < mLen; i++) {
+        const m = this.invasion.monsters[i];
+        if (this._invMonsterById.get(m.id) !== m) {
+          invMapDirty = true;
+          break;
+        }
+      }
+    }
+    if (invMapDirty) {
+      this._invMonsterById.clear();
+      for (let i = 0; i < mLen; i++) {
+        const m = this.invasion.monsters[i];
+        this._invMonsterById.set(m.id, m);
+      }
+    }
+
+    let legMapDirty = this._legacyEnemyById.size !== eLen;
+    if (!legMapDirty) {
+      for (let i = 0; i < eLen; i++) {
+        const e = this.enemies.enemies[i];
+        if (this._legacyEnemyById.get(e.id) !== e) {
+          legMapDirty = true;
+          break;
+        }
+      }
+    }
+    if (legMapDirty) {
+      this._legacyEnemyById.clear();
+      for (let i = 0; i < eLen; i++) {
+        const e = this.enemies.enemies[i];
+        this._legacyEnemyById.set(e.id, e);
+      }
+    }
+
+    let targetMapDirty = fighterMapDirty || invMapDirty || legMapDirty;
     let poolIdx = 0;
     let headIdx = 0;
     let bossBoxIdx = 0;
 
-    for (let i = 0; i < this.fighters.length; i++) {
+    for (let i = 0; i < fLen; i++) {
       const f = this.fighters[i];
-      this._fighterById.set(f.id, f);
       const t = this.allocPooledTarget(
         poolIdx++,
         f.id,
@@ -3377,13 +3514,12 @@ export class GameEngine {
         undefined,
       );
       this._targetsCache.push(t);
-      this._targetById.set(t.id, t);
+      if (!targetMapDirty && this._targetById.get(t.id) !== t) targetMapDirty = true;
       if (!t.dead) this._targetsGrid.insert(t.id, t.pos.x, t.pos.z, t.radius, t);
     }
 
-    for (let i = 0; i < this.invasion.monsters.length; i++) {
+    for (let i = 0; i < mLen; i++) {
       const m = this.invasion.monsters[i];
-      this._invMonsterById.set(m.id, m);
       if (m.state === 'falling') continue;
       let headPos: THREE.Vector3 | undefined;
       let hitboxes: BossWorldHitboxes | undefined;
@@ -3415,13 +3551,12 @@ export class GameEngine {
         hitboxes,
       );
       this._targetsCache.push(t);
-      this._targetById.set(t.id, t);
+      if (!targetMapDirty && this._targetById.get(t.id) !== t) targetMapDirty = true;
       if (!t.dead) this._targetsGrid.insert(t.id, t.pos.x, t.pos.z, t.isBoss ? t.radius * 1.4 + 4.5 : t.radius, t);
     }
 
-    for (let i = 0; i < this.enemies.enemies.length; i++) {
+    for (let i = 0; i < eLen; i++) {
       const e = this.enemies.enemies[i];
-      this._legacyEnemyById.set(e.id, e);
       let headPos: THREE.Vector3 | undefined;
       let hitboxes: BossWorldHitboxes | undefined;
       if (e.kind === 'boss') {
@@ -3459,8 +3594,16 @@ export class GameEngine {
         hitboxes,
       );
       this._targetsCache.push(t);
-      this._targetById.set(t.id, t);
+      if (!targetMapDirty && this._targetById.get(t.id) !== t) targetMapDirty = true;
       if (!t.dead) this._targetsGrid.insert(t.id, t.pos.x, t.pos.z, t.isBoss ? t.radius * 1.4 + 4.5 : t.radius, t);
+    }
+
+    if (targetMapDirty || this._targetById.size !== this._targetsCache.length) {
+      this._targetById.clear();
+      for (let i = 0; i < this._targetsCache.length; i++) {
+        const t = this._targetsCache[i];
+        this._targetById.set(t.id, t);
+      }
     }
   }
 
@@ -5040,8 +5183,7 @@ export class GameEngine {
           this.combat,
           this.currentMap.arenaRadius,
           this.environment.obstacles,
-          (tId, dmg, kDir, kForce, eff, crit, atk, hitZone, hitWorldPos) =>
-            this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, atk, atk.team, false, hitZone, hitWorldPos),
+          this._aiDamageCb,
           this.battlefield,
         );
         if (
@@ -5130,7 +5272,7 @@ export class GameEngine {
     this._projScreenMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this._frustum.setFromProjectionMatrix(this._projScreenMat);
 
-    this._lodOrder.length = 0;
+    this._lodOrderCount = 0;
     for (let i = 0; i < this.fighters.length; i++) {
       const f = this.fighters[i];
       if (f.isPlayer) {
@@ -5173,11 +5315,28 @@ export class GameEngine {
       }
 
       const camDistSq = this.camera.position.distanceToSquared(f.pos);
-      this._lodOrder.push({ f, distSq: camDistSq });
+      let lodEntry = this._lodOrder[this._lodOrderCount];
+      if (!lodEntry) {
+        lodEntry = { f, distSq: camDistSq };
+        this._lodOrder.push(lodEntry);
+      } else {
+        lodEntry.f = f;
+        lodEntry.distSq = camDistSq;
+      }
+      this._lodOrderCount++;
     }
 
-    // Sort once per frame so the closest in-frustum heroes ALWAYS get articulated HeroRigs
-    this._lodOrder.sort((a, b) => a.distSq - b.distSq);
+    // Insertion sort active prefix in-place (zero allocation for ~29 entries)
+    for (let i = 1; i < this._lodOrderCount; i++) {
+      const cur = this._lodOrder[i];
+      const curD = cur.distSq;
+      let j = i - 1;
+      while (j >= 0 && this._lodOrder[j].distSq > curD) {
+        this._lodOrder[j + 1] = this._lodOrder[j];
+        j--;
+      }
+      this._lodOrder[j + 1] = cur;
+    }
     this.heroImpostors.beginFrame();
 
     let highUsed = 0;
@@ -5185,7 +5344,7 @@ export class GameEngine {
     const highCap = isMultiStream ? Math.min(8, perfBudget.highHeroRigs) : perfBudget.highHeroRigs;
     const medCap = isMultiStream ? Math.min(6, perfBudget.mediumHeroRigs) : perfBudget.mediumHeroRigs;
 
-    for (let idx = 0; idx < this._lodOrder.length; idx++) {
+    for (let idx = 0; idx < this._lodOrderCount; idx++) {
       const { f, distSq } = this._lodOrder[idx];
       const isFocused = f.id === this.focusedFighterId;
       this._cullSphere.center.set(f.pos.x, f.pos.y + 1.1, f.pos.z);
@@ -5285,8 +5444,7 @@ export class GameEngine {
         this.combat,
         this.currentMap.arenaRadius,
         this.environment.obstacles,
-        (tId, dmg, kDir, kForce, eff, crit, atk, hitZone, hitWorldPos) =>
-          this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, atk, atk.team, false, hitZone, hitWorldPos),
+        this._aiDamageCb,
         this.battlefield,
         { skipRigAnim, skipParticles, animDt },
       );
@@ -5318,7 +5476,7 @@ export class GameEngine {
       }
     }
     let nearbyFootEmitted = 0;
-    for (let idx = 0; idx < this._lodOrder.length && nearbyFootEmitted < 2; idx++) {
+    for (let idx = 0; idx < this._lodOrderCount && nearbyFootEmitted < 2; idx++) {
       const { f, distSq } = this._lodOrder[idx];
       if (distSq > 16 * 16) break;
       if (f.dead || !f.rig.root.visible || f.id === gaitFocus?.id) continue;
@@ -5348,14 +5506,7 @@ export class GameEngine {
       this.vfx,
     );
     this.mountSystem.update(dt, elapsed, this.fighters);
-    this.battlefield.update(dt, elapsed, this.fighters, (fId, dmg, _label) => {
-      const hitF = this._fighterById.get(fId);
-      if (!hitF || hitF.dead) return;
-      this.applyDamageToAnyTarget(fId, dmg, this._trapKnockVec, 0, 'none', false, null, 'monster');
-      if (hitF.isPlayer && dmg > 0) {
-        this.emitFloatingNumber(hitF.pos, `-${Math.round(dmg)}`, 'playerHit', 2.4);
-      }
-    });
+    this.battlefield.update(dt, elapsed, this.fighters, this._battlefieldHitCb);
 
     // O(1) Spatial Hash Fighter-to-Fighter Body Collision Push-Apart + True 3D Mid-Air Collision Solver
     resolveFighterCollisions(this.fighters, this._fighterGrid);
@@ -5363,9 +5514,7 @@ export class GameEngine {
 
     // Step Instanced Continental Legion Soldiers (staggered every 2nd frame for higher main-thread headroom)
     if ((this.simFrameCounter & 1) === 0) {
-      this.legion.update(dt * 2, elapsed, (x, y, z) => {
-        this.audio.director.playLegionClash({ x, y, z });
-      });
+      this.legion.update(dt * 2, elapsed, this._legionClashCb);
     }
 
     // Step GPU Instanced Crowd & Mass Boss Armies (staggered only when severe anti-lag mitigation is active)
@@ -5382,39 +5531,10 @@ export class GameEngine {
     }
 
     // Step Spirit Beast Summons
-    this.combat.updateSummons(dt, this._targetsCache, (tId, dmg, kDir, kForce, eff, crit, ownerId, team) => {
-      const owner = this._fighterById.get(ownerId) || null;
-      this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, owner, team);
-    });
+    this.combat.updateSummons(dt, this._targetsCache, this._summonDamageCb);
 
     // Step Sky-Drop Monster Invasion Waves
-    this.invasion.update(dt, elapsed, this._targetsCache, this.currentMap.arenaRadius, {
-      onDamageTarget: (tId, dmg, kDir, kForce, eff, crit, _name, team, attackerIsBoss) =>
-        this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, null, team, Boolean(attackerIsBoss)),
-      onMonsterKilled: () => {},
-      onPlaySfx: (k, wPos) => this.dispatchSfx(k, wPos),
-      onBossAudio: (stage, kind, isBoss, wPos) => this.audio.director.playBossAudio(stage, kind, isBoss, wPos),
-      onLandImpact: (x, y, z, isBoss) => {
-        const refX = this.camera.position.x;
-        const refZ = this.camera.position.z;
-        const dSq = (refX - x) ** 2 + (refZ - z) ** 2;
-        if (isBoss) {
-          this.triggerShake(0.28, 0.22, { x, y, z });
-          this.audio.director.playMovementAction('meteor_landing', undefined, {
-            worldPos: { x, y, z },
-            bypassCulling: dSq < 68 * 68,
-          });
-          this.pushOfflineAudioCue('explosion', 1.0, { x, y, z });
-          this.audio.director.playBossAudio('intro', 'ancient_boss', true, { x, y, z });
-        } else if (dSq < 52 * 52) {
-          this.audio.director.playMovementAction('heavy_landing', undefined, {
-            worldPos: { x, y, z },
-            bypassCulling: dSq < 28 * 28,
-          });
-          this.pushOfflineAudioCue('explosion', 0.82, { x, y, z });
-        }
-      },
-    });
+    this.invasion.update(dt, elapsed, this._targetsCache, this.currentMap.arenaRadius, this._invasionCallbacks);
 
     // Step Legacy & Giant Boss System with Squared-Distance LOD
     for (let i = 0; i < this.enemies.enemies.length; i++) {
@@ -5819,11 +5939,7 @@ export class GameEngine {
     }
 
     const activeFrustum = this.cameraMode === 'multistream' ? undefined : this._frustum;
-    this.vfx.update(dt, this.camera.position, elapsed, (id: string) => {
-      const tg = this._targetById.get(id);
-      if (!tg || tg.dead) return null;
-      return tg.isBoss && tg.headPos ? tg.headPos : tg.pos;
-    }, activeFrustum);
+    this.vfx.update(dt, this.camera.position, elapsed, this._vfxTargetLookup, activeFrustum);
     this.skillVfx.update(dt, elapsed, this.camera.position, activeFrustum);
     const nowMs = performance.now();
     if (!this.commentatorIntroSent && elapsed > 1.2 && !this.disposed) {
@@ -6212,7 +6328,13 @@ export class GameEngine {
       this.callbacks.onSpeechBubbles?.([]);
 
       const focus = this.cameraMode === 'manual' ? p : this.getFocusedFighter();
-      const boss = this.enemies.enemies.find((e) => e.kind === 'boss');
+      let boss = undefined;
+      for (let i = 0; i < this.enemies.enemies.length; i++) {
+        if (this.enemies.enemies[i].kind === 'boss') {
+          boss = this.enemies.enemies[i];
+          break;
+        }
+      }
       const bossDist = boss ? Math.hypot(boss.pos.x - focus.pos.x, boss.pos.z - focus.pos.z) : 999;
       if (
         Number.isNaN(this._cachedFocusX) ||

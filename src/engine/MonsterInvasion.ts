@@ -9,6 +9,7 @@ import { ProceduralTextureSet } from './textures';
 import { AudioKind } from './types_bridge';
 import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
+import { mergeStaticMeshesByMaterial } from './WeaponMeshBuilder';
 
 export type InvasionMonsterKind =
   | 'goblin'
@@ -215,9 +216,20 @@ export class MonsterInvasionManager {
     this.nextWaveTimer = 1.5;
   }
 
+  private disposeOwnedGeos(root: THREE.Object3D) {
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry && !mesh.geometry.userData?.shared) {
+        mesh.geometry.dispose();
+      }
+    });
+  }
+
   public clearAll() {
     for (let i = 0; i < this.monsters.length; i++) {
-      this.group.remove(this.monsters[i].root);
+      const root = this.monsters[i].root;
+      this.disposeOwnedGeos(root);
+      this.group.remove(root);
     }
     this.monsters.length = 0;
   }
@@ -624,6 +636,21 @@ export class MonsterInvasionManager {
       limbs.push(legL, legR, armL, armR);
     }
 
+    // Merge static non-animated body parts sharing the same material to cut draw calls per monster
+    const skipSet = new Set<THREE.Object3D>(limbs);
+    if (wings) {
+      skipSet.add(wings[0]);
+      skipSet.add(wings[1]);
+    }
+    mergeStaticMeshesByMaterial(bodyGroup, skipSet);
+    coreMeshes.length = 0;
+    bodyGroup.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh && mesh.material === coreMat) {
+        coreMeshes.push(mesh);
+      }
+    });
+
     root.scale.setScalar(spec.scale);
     root.position.set(spot.x, startY, spot.z);
     this.group.add(root);
@@ -780,6 +807,7 @@ export class MonsterInvasionManager {
         m.bodyGroup.rotation.x = THREE.MathUtils.damp(m.bodyGroup.rotation.x, -Math.PI * 0.46, 10, dt);
         m.bodyGroup.position.y = THREE.MathUtils.damp(m.bodyGroup.position.y, -0.5, 10, dt);
         if (m.deathFadeTimer <= 0) {
+          this.disposeOwnedGeos(m.root);
           this.group.remove(m.root);
           this.monsters.splice(i, 1);
         }

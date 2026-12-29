@@ -2109,16 +2109,38 @@ export class VfxSystem {
     // 0. Ambient Floating Spirit Embers (updated every 4th frame for low CPU overhead)
     this.ambientFrameSkip = (this.ambientFrameSkip + 1) & 3;
     if (this.ambientFrameSkip === 0) {
+      const aMatArr = this.ambientInst.instanceMatrix.array as Float32Array;
       for (let i = 0; i < AMBIENT_EMBERS; i++) {
         const s = this.ambientSeeds[i];
         const bob = Math.sin(elapsed * s.spd + s.phase) * 0.9;
         const drift = Math.cos(elapsed * 0.4 + s.phase) * 0.65;
-        this.dummy.position.set(s.x + drift, s.y + bob, s.z);
-        this.dummy.rotation.set(elapsed + s.phase, elapsed * 0.6, 0);
-        this.dummy.scale.setScalar(0.75 + Math.sin(elapsed * 2 + s.phase) * 0.35);
-        this.dummy.updateMatrix();
-        this.ambientInst.setMatrixAt(i, this.dummy.matrix);
+        const rx = elapsed + s.phase;
+        const ry = elapsed * 0.6;
+        const sc = 0.75 + Math.sin(elapsed * 2 + s.phase) * 0.35;
+        const cx = Math.cos(rx);
+        const sx = Math.sin(rx);
+        const cy = Math.cos(ry);
+        const sy = Math.sin(ry);
+        const off = i * 16;
+        aMatArr[off] = cy * sc;
+        aMatArr[off + 1] = sx * sy * sc;
+        aMatArr[off + 2] = -cx * sy * sc;
+        aMatArr[off + 3] = 0;
+        aMatArr[off + 4] = 0;
+        aMatArr[off + 5] = cx * sc;
+        aMatArr[off + 6] = sx * sc;
+        aMatArr[off + 7] = 0;
+        aMatArr[off + 8] = sy * sc;
+        aMatArr[off + 9] = -sx * cy * sc;
+        aMatArr[off + 10] = cx * cy * sc;
+        aMatArr[off + 11] = 0;
+        aMatArr[off + 12] = s.x + drift;
+        aMatArr[off + 13] = s.y + bob;
+        aMatArr[off + 14] = s.z;
+        aMatArr[off + 15] = 1;
       }
+      this.ambientInst.instanceMatrix.clearUpdateRanges();
+      this.ambientInst.instanceMatrix.addUpdateRange(0, AMBIENT_EMBERS * 16);
       this.ambientInst.instanceMatrix.needsUpdate = true;
     }
 
@@ -2285,6 +2307,8 @@ export class VfxSystem {
 
     // 6. GPU-Instanced Sky Meteors & Vạn Kiếm Spirit Swords
     let mCount = 0;
+    const mMatArr = this.meteorInst.instanceMatrix.array as Float32Array;
+    const mColArr = this.meteorInst.instanceColor ? (this.meteorInst.instanceColor.array as Float32Array) : null;
     for (let i = 0; i < MAX_METEORS; i++) {
       const m = this.meteors[i];
       if (!m.active) continue;
@@ -2298,13 +2322,32 @@ export class VfxSystem {
         this.spawnBurst(m.x, m.targetY + 0.8, m.z, m.colorHex, m.isSword ? 10 : 18, 8.5, 1.1);
         continue;
       }
-      this.dummy.position.set(m.x, m.y, m.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(m.isSword ? 0.55 : 1.45, m.isSword ? 1.55 : 1.3, m.isSword ? 0.55 : 1.45);
-      this.dummy.updateMatrix();
-      this.meteorInst.setMatrixAt(mCount, this.dummy.matrix);
-      this.pColor.setHex(m.colorHex);
-      this.meteorInst.setColorAt(mCount, this.pColor);
+      const mOff = mCount * 16;
+      const sx = m.isSword ? 0.55 : 1.45;
+      const sy = m.isSword ? 1.55 : 1.3;
+      mMatArr[mOff] = sx;
+      mMatArr[mOff + 1] = 0;
+      mMatArr[mOff + 2] = 0;
+      mMatArr[mOff + 3] = 0;
+      mMatArr[mOff + 4] = 0;
+      mMatArr[mOff + 5] = sy;
+      mMatArr[mOff + 6] = 0;
+      mMatArr[mOff + 7] = 0;
+      mMatArr[mOff + 8] = 0;
+      mMatArr[mOff + 9] = 0;
+      mMatArr[mOff + 10] = sx;
+      mMatArr[mOff + 11] = 0;
+      mMatArr[mOff + 12] = m.x;
+      mMatArr[mOff + 13] = m.y;
+      mMatArr[mOff + 14] = m.z;
+      mMatArr[mOff + 15] = 1;
+      if (mColArr) {
+        this.pColor.setHex(m.colorHex);
+        const cOff = mCount * 3;
+        mColArr[cOff] = this.pColor.r;
+        mColArr[cOff + 1] = this.pColor.g;
+        mColArr[cOff + 2] = this.pColor.b;
+      }
       mCount++;
     }
     this.meteorInst.count = mCount;
@@ -2694,6 +2737,14 @@ export class VfxSystem {
 
     // 19. GPU-Instanced Afterimage Ghosts (2 draw calls instead of 32)
     let ghCount = 0;
+    const ghBodyMat = this.afterimageBodyInst.instanceMatrix.array as Float32Array;
+    const ghHeadMat = this.afterimageHeadInst.instanceMatrix.array as Float32Array;
+    const ghBodyCol = this.afterimageBodyInst.instanceColor
+      ? (this.afterimageBodyInst.instanceColor.array as Float32Array)
+      : null;
+    const ghHeadCol = this.afterimageHeadInst.instanceColor
+      ? (this.afterimageHeadInst.instanceColor.array as Float32Array)
+      : null;
     for (let i = 0; i < MAX_AFTERIMAGES; i++) {
       const a = this.afterimages[i];
       if (!a.active) continue;
@@ -2708,15 +2759,42 @@ export class VfxSystem {
         this._cullSphere.radius = 2.0;
         if (!frustum.intersectsSphere(this._cullSphere)) continue;
       }
-      this.dummy.position.set(a.x, a.y, a.z);
-      this.dummy.rotation.set(0, a.yaw, 0);
-      this.dummy.scale.setScalar(1.0);
-      this.dummy.updateMatrix();
-      this.afterimageBodyInst.setMatrixAt(ghCount, this.dummy.matrix);
-      this.afterimageHeadInst.setMatrixAt(ghCount, this.dummy.matrix);
-      this.pColor.setHex(a.colorHex).multiplyScalar((1 - t) * vfxScale);
-      this.afterimageBodyInst.setColorAt(ghCount, this.pColor);
-      this.afterimageHeadInst.setColorAt(ghCount, this.pColor);
+      const cy = Math.cos(a.yaw);
+      const sy = Math.sin(a.yaw);
+      const mOff = ghCount * 16;
+      ghBodyMat[mOff] = cy;
+      ghBodyMat[mOff + 1] = 0;
+      ghBodyMat[mOff + 2] = -sy;
+      ghBodyMat[mOff + 3] = 0;
+      ghBodyMat[mOff + 4] = 0;
+      ghBodyMat[mOff + 5] = 1;
+      ghBodyMat[mOff + 6] = 0;
+      ghBodyMat[mOff + 7] = 0;
+      ghBodyMat[mOff + 8] = sy;
+      ghBodyMat[mOff + 9] = 0;
+      ghBodyMat[mOff + 10] = cy;
+      ghBodyMat[mOff + 11] = 0;
+      ghBodyMat[mOff + 12] = a.x;
+      ghBodyMat[mOff + 13] = a.y;
+      ghBodyMat[mOff + 14] = a.z;
+      ghBodyMat[mOff + 15] = 1;
+      ghHeadMat.set(ghBodyMat.subarray(mOff, mOff + 16), mOff);
+      const fade = (1 - t) * vfxScale;
+      this.pColor.setHex(a.colorHex);
+      const r = this.pColor.r * fade;
+      const g = this.pColor.g * fade;
+      const b = this.pColor.b * fade;
+      const cOff = ghCount * 3;
+      if (ghBodyCol) {
+        ghBodyCol[cOff] = r;
+        ghBodyCol[cOff + 1] = g;
+        ghBodyCol[cOff + 2] = b;
+      }
+      if (ghHeadCol) {
+        ghHeadCol[cOff] = r;
+        ghHeadCol[cOff + 1] = g;
+        ghHeadCol[cOff + 2] = b;
+      }
       ghCount++;
     }
     this.afterimageBodyInst.count = ghCount;

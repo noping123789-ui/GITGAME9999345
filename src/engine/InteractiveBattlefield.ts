@@ -578,7 +578,7 @@ export class InteractiveBattlefield {
       const f = fighters[fIdx];
       if (f.dead) continue;
       if (Math.abs(f.pos.x) > 180 || Math.abs(f.pos.z) > 180) continue;
-      const alt = f.pos.y - this.terrain.getHeightAt(f.pos.x, f.pos.z);
+      let alt = NaN;
 
       for (let h = 0; h < this.hazards.length; h++) {
         const hz = this.hazards[h];
@@ -589,32 +589,39 @@ export class InteractiveBattlefield {
           f.movement.vy = Math.max(f.movement.vy, hz.liftY);
           f.movement.grounded = false;
           f.grounded = false;
-        } else if (hz.kind === 'river_current' && f.grounded && alt < 1.2) {
-          f.movement.vx += hz.forceX * dt;
-          f.movement.vz += hz.forceZ * dt;
+        } else if (hz.kind === 'river_current' && f.grounded) {
+          if (Number.isNaN(alt)) alt = f.pos.y - this.terrain.getHeightAt(f.pos.x, f.pos.z);
+          if (alt < 1.2) {
+            f.movement.vx += hz.forceX * dt;
+            f.movement.vz += hz.forceZ * dt;
+          }
         } else if (hz.kind === 'ice_patch' && f.grounded) {
           f.movement.slideTimer = Math.max(f.movement.slideTimer, 0.25);
-        } else if (hz.kind === 'lava_crack' && f.grounded && alt < 0.8 && f.invulnTimer <= 0 && Math.random() < 0.04) {
-          onTrapOrHazardDamage?.(f.id, Math.round(f.maxHp * 0.03), hz.nameVi);
+        } else if (hz.kind === 'lava_crack' && f.grounded && f.invulnTimer <= 0 && Math.random() < 0.04) {
+          if (Number.isNaN(alt)) alt = f.pos.y - this.terrain.getHeightAt(f.pos.x, f.pos.z);
+          if (alt < 0.8) {
+            onTrapOrHazardDamage?.(f.id, Math.round(f.maxHp * 0.03), hz.nameVi);
+          }
         }
       }
 
-      if (alt < 2.2 && f.invulnTimer <= 0) {
+      if (f.invulnTimer <= 0) {
         for (let t = 0; t < this.traps.length; t++) {
           const tr = this.traps[t];
           if (tr.broken || tr.cooldown > 0) continue;
           const tdx = f.pos.x - tr.pos.x;
           const tdz = f.pos.z - tr.pos.z;
-          if (tdx * tdx + tdz * tdz <= tr.radius * tr.radius) {
-            tr.cooldown = 5.5;
-            this.vfx.spawnShockwave(tr.pos.x, tr.pos.y + 0.1, tr.pos.z, tr.colorHex, 0.4, tr.radius * 1.9, 0.45);
-            this.vfx.spawnBurst(tr.pos.x, tr.pos.y + 0.9, tr.pos.z, tr.colorHex, 14, 8, 0.9);
-            if (tr.kind === 'fire_geyser' || tr.kind === 'void_vortex_trap' || tr.kind === 'energy_mine') {
-              f.movement.vy = Math.max(f.movement.vy, 9.5);
-              f.movement.grounded = false;
-            }
-            onTrapOrHazardDamage?.(f.id, Math.round(f.maxHp * 0.06), tr.nameVi);
+          if (tdx * tdx + tdz * tdz > tr.radius * tr.radius) continue;
+          if (Number.isNaN(alt)) alt = f.pos.y - this.terrain.getHeightAt(f.pos.x, f.pos.z);
+          if (alt >= 2.2) break;
+          tr.cooldown = 5.5;
+          this.vfx.spawnShockwave(tr.pos.x, tr.pos.y + 0.1, tr.pos.z, tr.colorHex, 0.4, tr.radius * 1.9, 0.45);
+          this.vfx.spawnBurst(tr.pos.x, tr.pos.y + 0.9, tr.pos.z, tr.colorHex, 14, 8, 0.9);
+          if (tr.kind === 'fire_geyser' || tr.kind === 'void_vortex_trap' || tr.kind === 'energy_mine') {
+            f.movement.vy = Math.max(f.movement.vy, 9.5);
+            f.movement.grounded = false;
           }
+          onTrapOrHazardDamage?.(f.id, Math.round(f.maxHp * 0.06), tr.nameVi);
         }
       }
     }

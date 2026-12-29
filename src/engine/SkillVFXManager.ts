@@ -616,8 +616,13 @@ export class SkillVFXManager {
     scale: number,
     onStageEvent?: (stage: UltimateStageIndex, skill: SkillDefinition, targetPos: THREE.Vector3) => void,
   ) {
-    let seq = this.sequences.find((s) => !s.active);
-    if (!seq) seq = this.sequences[0];
+    let seq = this.sequences[0];
+    for (let i = 0; i < this.sequences.length; i++) {
+      if (!this.sequences[i].active) {
+        seq = this.sequences[i];
+        break;
+      }
+    }
     seq.active = true;
     seq.skill = skill;
     seq.casterPos.copy(casterPos);
@@ -697,7 +702,6 @@ export class SkillVFXManager {
     // In Eteru modes, NEVER trigger dynamic vendor core.createVFX() shader compilation on 'fast' mode
     // (even when a preset override is saved in localStorage). Only run live vendor effects when the user
     // explicitly switches to 'hero_live' in Kho VFX Eteru.
-    const customOverride = getSkillEteruOverrides()[skill.skillId];
     const shouldPlayHeroEteru =
       useEteru &&
       this.budget.quality !== 'low' &&
@@ -705,6 +709,7 @@ export class SkillVFXManager {
       getEteruLiveMode() === 'hero_live';
 
     if (shouldPlayHeroEteru) {
+      const customOverride = getSkillEteruOverrides()[skill.skillId];
       const liveScale = Math.max(0.75, Math.min(1.65, radius * 0.22));
       if (skill.eteruAttackId) {
         this.eteruWarehouse.spawnAttackAt(

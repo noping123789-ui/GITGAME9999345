@@ -877,7 +877,7 @@ function GameAppInner() {
             if (!/^[+-]?[\d.,]+$/.test(String(dmg.amount).trim())) return;
             floatingDmgBus.push(dmg);
           },
-          onSpeechBubbles: () => setSpeechBubbles([]),
+          onSpeechBubbles: () => setSpeechBubbles((prev) => (prev.length === 0 ? prev : [])),
           onEnemyDefeated: (kind, xp, gold, name) => {
             showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
             setRpgSave({ ...engine.getRpgSaveState() });
@@ -1623,8 +1623,8 @@ function GameAppInner() {
           {hud.overheadTags?.map((tag) => (
             <div
               key={tag.id}
-              className="absolute -translate-x-1/2 -translate-y-full flex flex-col items-center select-none whitespace-nowrap"
-              style={{ left: tag.x, top: tag.y }}
+              className="absolute top-0 left-0 flex flex-col items-center select-none whitespace-nowrap will-change-transform"
+              style={{ transform: `translate3d(${tag.x}px, ${tag.y}px, 0) translate(-50%, -100%)` }}
             >
               <div
                 className="flex items-center gap-1 px-1.5 py-[1px] rounded bg-[#0c0a08]/85 border text-[9px] leading-tight shadow"

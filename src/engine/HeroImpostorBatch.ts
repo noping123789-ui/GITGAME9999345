@@ -18,11 +18,45 @@ export interface HeroImpostorInput {
 
 const MAX_IMPOSTORS = 128;
 
+const _impColorCache = new Map<number, [number, number, number]>();
+
+function writeImpMat4XYZ(
+  arr: Float32Array,
+  offset: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  rx: number,
+  ry: number,
+  s: number,
+): void {
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  arr[offset] = cy * s;
+  arr[offset + 1] = sx * sy * s;
+  arr[offset + 2] = -cx * sy * s;
+  arr[offset + 3] = 0;
+  arr[offset + 4] = 0;
+  arr[offset + 5] = cx * s;
+  arr[offset + 6] = sx * s;
+  arr[offset + 7] = 0;
+  arr[offset + 8] = sy * s;
+  arr[offset + 9] = -sx * cy * s;
+  arr[offset + 10] = cx * cy * s;
+  arr[offset + 11] = 0;
+  arr[offset + 12] = tx;
+  arr[offset + 13] = ty;
+  arr[offset + 14] = tz;
+  arr[offset + 15] = 1;
+}
+
 /**
  * GPU Instanced Hero Impostor Batcher (Technology #1: Hardware Instancing + Frustum-Culled Compact Buffer).
  * Renders all distant / LOD-impostor heroes (up to 128) in exactly 4 WebGL draw calls total
  * instead of 70–90 draw calls per articulated HeroRig (~6,000+ draw calls saved every frame).
- * Zero per-frame heap allocations; uses pre-allocated Object3D & Color scratch helpers.
+ * Zero per-frame heap allocations; writes instanceMatrix and instanceColor Float32Arrays directly.
  */
 export class HeroImpostorBatch {
   public readonly group = new THREE.Group();
@@ -33,7 +67,6 @@ export class HeroImpostorBatch {
 
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
-  private readonly _dummy = new THREE.Object3D();
   private readonly _color = new THREE.Color();
   private _count = 0;
 
@@ -91,6 +124,16 @@ export class HeroImpostorBatch {
     }
   }
 
+  private getRgb(hex: number): [number, number, number] {
+    let rgb = _impColorCache.get(hex);
+    if (!rgb) {
+      this._color.setHex(hex);
+      rgb = [this._color.r, this._color.g, this._color.b];
+      _impColorCache.set(hex, rgb);
+    }
+    return rgb;
+  }
+
   public beginFrame() {
     this._count = 0;
   }
@@ -113,6 +156,8 @@ export class HeroImpostorBatch {
   ) {
     if (this._count >= MAX_IMPOSTORS) return;
     const idx = this._count++;
+    const mo = idx * 16;
+    const co = idx * 3;
 
     const bob = dead
       ? -0.35
@@ -122,33 +167,59 @@ export class HeroImpostorBatch {
     const pitch = dead ? Math.PI * 0.48 : isFlying ? 0.42 : Math.min(0.24, moveSpeedNorm * 0.18);
     const swingYaw = isSwinging ? Math.sin(elapsed * 22 + phase) * 0.55 : 0;
 
-    this._dummy.position.set(x, y + bob, z);
-    this._dummy.rotation.set(pitch, yaw, 0);
-    this._dummy.scale.setScalar(scale);
-    this._dummy.updateMatrix();
-    this.torsoInst.setMatrixAt(idx, this._dummy.matrix);
-    this.headInst.setMatrixAt(idx, this._dummy.matrix);
+    const tMat = this.torsoInst.instanceMatrix.array as Float32Array;
+    const hMat = this.headInst.instanceMatrix.array as Float32Array;
+    writeImpMat4XYZ(tMat, mo, x, y + bob, z, pitch, yaw, scale);
+    for (let k = 0; k < 16; k++) hMat[mo + k] = tMat[mo + k];
 
-    this._dummy.rotation.set(pitch + (isSwinging ? 0.45 : 0), yaw + swingYaw, 0);
-    this._dummy.updateMatrix();
-    this.weaponInst.setMatrixAt(idx, this._dummy.matrix);
+    const wMat = this.weaponInst.instanceMatrix.array as Float32Array;
+    if (isSwinging) {
+      writeImpMat4XYZ(wMat, mo, x, y + bob, z, pitch + 0.45, yaw + swingYaw, scale);
+    } else {
+      for (let k = 0; k < 16; k++) wMat[mo + k] = tMat[mo + k];
+    }
 
-    // Keep ground/aura ring flat under hero
-    this._dummy.position.set(x, y, z);
-    this._dummy.rotation.set(0, 0, 0);
-    this._dummy.scale.setScalar(dead ? 0.001 : scale * (isFlying ? 1.15 : 1.0));
-    this._dummy.updateMatrix();
-    this.haloInst.setMatrixAt(idx, this._dummy.matrix);
+    // Keep ground/aura ring flat under hero (pure uniform scale + translate)
+    const haloMatArr = this.haloInst.instanceMatrix.array as Float32Array;
+    const hs = dead ? 0.001 : scale * (isFlying ? 1.15 : 1.0);
+    haloMatArr[mo] = hs;
+    haloMatArr[mo + 1] = 0;
+    haloMatArr[mo + 2] = 0;
+    haloMatArr[mo + 3] = 0;
+    haloMatArr[mo + 4] = 0;
+    haloMatArr[mo + 5] = hs;
+    haloMatArr[mo + 6] = 0;
+    haloMatArr[mo + 7] = 0;
+    haloMatArr[mo + 8] = 0;
+    haloMatArr[mo + 9] = 0;
+    haloMatArr[mo + 10] = hs;
+    haloMatArr[mo + 11] = 0;
+    haloMatArr[mo + 12] = x;
+    haloMatArr[mo + 13] = y;
+    haloMatArr[mo + 14] = z;
+    haloMatArr[mo + 15] = 1;
 
-    this._color.setHex(primaryHex);
-    this.torsoInst.setColorAt(idx, this._color);
+    const pRgb = this.getRgb(primaryHex);
+    const tCol = this.torsoInst.instanceColor!.array as Float32Array;
+    tCol[co] = pRgb[0];
+    tCol[co + 1] = pRgb[1];
+    tCol[co + 2] = pRgb[2];
 
-    this._color.setHex(accentHex);
-    this.headInst.setColorAt(idx, this._color);
+    const aRgb = this.getRgb(accentHex);
+    const hCol = this.headInst.instanceColor!.array as Float32Array;
+    hCol[co] = aRgb[0];
+    hCol[co + 1] = aRgb[1];
+    hCol[co + 2] = aRgb[2];
 
-    this._color.setHex(auraHex);
-    this.weaponInst.setColorAt(idx, this._color);
-    this.haloInst.setColorAt(idx, this._color);
+    const uRgb = this.getRgb(auraHex);
+    const wCol = this.weaponInst.instanceColor!.array as Float32Array;
+    const haloCol = this.haloInst.instanceColor!.array as Float32Array;
+    wCol[co] = uRgb[0];
+    wCol[co + 1] = uRgb[1];
+    wCol[co + 2] = uRgb[2];
+    haloCol[co] = uRgb[0];
+    haloCol[co + 1] = uRgb[1];
+    haloCol[co + 2] = uRgb[2];
   }
 
   public commitFrame() {

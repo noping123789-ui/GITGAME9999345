@@ -22,9 +22,42 @@ export interface AILodOptions {
   animDt?: number;
 }
 
+const GAP_MOVES: CombatMoveId[] = ['dash_slash', 'grapple_attack', 'air_chase', 'sliding_attack', 'weapon_throw'];
+const CLOSE_MOVES: CombatMoveId[] = [
+  'running_slash',
+  'dual_side_sweep',
+  'overhead_flurry_5',
+  'jump_attack',
+  'spin_attack',
+  'backflip_attack',
+  'side_dodge_strike',
+  'multi_dir_attack',
+  'ground_slam',
+];
+const CLOSE_MOVES_ULT: CombatMoveId[] = [...CLOSE_MOVES, 'ultimate_movement_combo'];
+const TACTIC_POOL_INDICES = [0, 1, 2, 3, 4, 6, 8, 10, 11, 14, 18];
+const IDLE_STRAFE_INPUT: MovementStepInput = {
+  moveX: 0,
+  moveZ: 0,
+  hasInput: false,
+  sprintHeld: false,
+  ascendHeld: false,
+  descendHeld: false,
+};
+
 export class AIController {
   private readonly _steer = new THREE.Vector3();
   private readonly _yawRef = { yaw: 0 };
+  private readonly _availBuf: CombatMoveId[] = [];
+  private readonly _strafeInput: MovementStepInput = {
+    moveX: 0,
+    moveZ: 0,
+    hasInput: true,
+    sprintHeld: false,
+    ascendHeld: false,
+    descendHeld: false,
+    faceTargetYaw: undefined,
+  };
   private movementEngine: MovementEngine | null = null;
   private vfx: VfxSystem | null = null;
   private readonly fighterTactics = new WeakMap<FighterRuntime, AITacticSpec>();
@@ -177,8 +210,8 @@ export class AIController {
     }
 
     // 7. Squad tactical rotation across Encirclement / Intercept / Pincer / Ambush
-    const poolIndices = [0, 1, 2, 3, 4, 6, 8, 10, 11, 14, 18];
-    const pickedIdx = poolIndices[(f.charDef.index + Math.floor(f.charDef.index / 2)) % poolIndices.length];
+    const pickedIdx =
+      TACTIC_POOL_INDICES[(f.charDef.index + Math.floor(f.charDef.index / 2)) % TACTIC_POOL_INDICES.length];
     return AI_TACTICS_20[pickedIdx];
   }
 
@@ -191,7 +224,7 @@ export class AIController {
     sprint = false,
   ): MovementStepInput {
     if (!target) {
-      return { moveX: 0, moveZ: 0, hasInput: false, sprintHeld: false, ascendHeld: false, descendHeld: false };
+      return IDLE_STRAFE_INPUT;
     }
     const aimPos = this.getSmartTargetAimPos(f, target, dist);
     const dx = aimPos.x - f.pos.x;
@@ -230,17 +263,17 @@ export class AIController {
     const mx = nx * radialWeight + strafeX * 0.88;
     const mz = nz * radialWeight + strafeZ * 0.88;
     const mLen = Math.max(0.01, Math.hypot(mx, mz));
-    return {
-      moveX: mx / mLen,
-      moveZ: mz / mLen,
-      hasInput: true,
-      sprintHeld: sprint || f.berserkTimer > 0 || tactic.id === 'breakthrough_charge',
-      ascendHeld: aimPos.y - f.pos.y > 2.4 || tactic.id === 'aerial_dive_pursuit',
-      descendHeld: false,
-      // Only lock facing toward target when closing in or holding close duel range;
-      // when moving outward or retreating, face smoothly along travel velocity (no moonwalking backward!).
-      faceTargetYaw: radialWeight >= 0 && dist < pref * 1.15 ? Math.atan2(dx, dz) : undefined,
-    };
+    const out = this._strafeInput;
+    out.moveX = mx / mLen;
+    out.moveZ = mz / mLen;
+    out.hasInput = true;
+    out.sprintHeld = sprint || f.berserkTimer > 0 || tactic.id === 'breakthrough_charge';
+    out.ascendHeld = aimPos.y - f.pos.y > 2.4 || tactic.id === 'aerial_dive_pursuit';
+    out.descendHeld = false;
+    // Only lock facing toward target when closing in or holding close duel range;
+    // when moving outward or retreating, face smoothly along travel velocity (no moonwalking backward!).
+    out.faceTargetYaw = radialWeight >= 0 && dist < pref * 1.15 ? Math.atan2(dx, dz) : undefined;
+    return out;
   }
 
   private tryPickDynamicCombatMove(
@@ -284,8 +317,12 @@ export class AIController {
 
     // 3. Gap Closers & Throwing Weapon Throws (6m - 24m) — ZERO Teleport / Xuyên Không!
     if (dist > 6.0 && dist < 24.0) {
-      const gapMoves: CombatMoveId[] = ['dash_slash', 'grapple_attack', 'air_chase', 'sliding_attack', 'weapon_throw'];
-      const avail = gapMoves.filter((id) => (f.combatMoveCooldowns[id] || 0) <= 0);
+      const avail = this._availBuf;
+      avail.length = 0;
+      for (let i = 0; i < GAP_MOVES.length; i++) {
+        const id = GAP_MOVES[i];
+        if ((f.combatMoveCooldowns[id] || 0) <= 0) avail.push(id);
+      }
       if (avail.length > 0 && Math.random() < 0.58) {
         const picked = avail[Math.floor(Math.random() * avail.length)];
         return combat.startDynamicCombatMove(f, picked, aimPos, combo);
@@ -294,21 +331,13 @@ export class AIController {
 
     // 4. Close-Quarters Agile & Acrobatic Combat (<= 6.4m)
     if (dist <= 6.4) {
-      const closePool: CombatMoveId[] = [
-        'running_slash',
-        'dual_side_sweep',
-        'overhead_flurry_5',
-        'jump_attack',
-        'spin_attack',
-        'backflip_attack',
-        'side_dodge_strike',
-        'multi_dir_attack',
-        'ground_slam',
-      ];
-      if (f.berserkTimer > 0 || f.heatScore > 20 || hpRatio < 0.65) {
-        closePool.push('ultimate_movement_combo');
+      const pool = f.berserkTimer > 0 || f.heatScore > 20 || hpRatio < 0.65 ? CLOSE_MOVES_ULT : CLOSE_MOVES;
+      const avail = this._availBuf;
+      avail.length = 0;
+      for (let i = 0; i < pool.length; i++) {
+        const id = pool[i];
+        if ((f.combatMoveCooldowns[id] || 0) <= 0) avail.push(id);
       }
-      const avail = closePool.filter((id) => (f.combatMoveCooldowns[id] || 0) <= 0);
       if (avail.length > 0) {
         const picked = avail[Math.floor(Math.random() * avail.length)];
         return combat.startDynamicCombatMove(f, picked, aimPos, combo);

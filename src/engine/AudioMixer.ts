@@ -196,6 +196,10 @@ export class AudioMixer {
   public listenerUp = { x: 0, y: 1, z: 0 };
   public listenerVel = { x: 0, y: 0, z: 0 };
   private listenerInitialized = false;
+  private lastListenerPushPerfMs = 0;
+  private lastPushedPos = { x: NaN, y: NaN, z: NaN };
+  private lastPushedFwd = { x: NaN, y: NaN, z: NaN };
+  private lastPushedUp = { x: NaN, y: NaN, z: NaN };
   private cachedObstacles: SolidObstacle[] = [];
   private cachedObstacleGrid: SpatialHashGrid<SolidObstacle> | null = null;
   private terrainHeightFn: ((x: number, z: number) => number) | null = null;
@@ -1316,8 +1320,41 @@ export class AudioMixer {
     if (!this.ctx || this.ctx.state === 'closed') return;
     const l = this.ctx.listener;
     const now = this.ctx.currentTime;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const snapImmediate = !this.listenerInitialized || this.spatial.wasJustCut();
+    if (!snapImmediate) {
+      if (nowPerf - this.lastListenerPushPerfMs < 33) {
+        this.refreshActiveVoiceSpatialParameters();
+        return;
+      }
+      const dPosSq =
+        (px - this.lastPushedPos.x) * (px - this.lastPushedPos.x) +
+        (py - this.lastPushedPos.y) * (py - this.lastPushedPos.y) +
+        (pz - this.lastPushedPos.z) * (pz - this.lastPushedPos.z);
+      const fwdDot =
+        this.listenerFwd.x * this.lastPushedFwd.x +
+        this.listenerFwd.y * this.lastPushedFwd.y +
+        this.listenerFwd.z * this.lastPushedFwd.z;
+      const upDot =
+        this.listenerUp.x * this.lastPushedUp.x +
+        this.listenerUp.y * this.lastPushedUp.y +
+        this.listenerUp.z * this.lastPushedUp.z;
+      if (dPosSq < 0.0064 && fwdDot > 0.998 && upDot > 0.998) {
+        this.refreshActiveVoiceSpatialParameters();
+        return;
+      }
+    }
     this.listenerInitialized = true;
+    this.lastListenerPushPerfMs = nowPerf;
+    this.lastPushedPos.x = px;
+    this.lastPushedPos.y = py;
+    this.lastPushedPos.z = pz;
+    this.lastPushedFwd.x = this.listenerFwd.x;
+    this.lastPushedFwd.y = this.listenerFwd.y;
+    this.lastPushedFwd.z = this.listenerFwd.z;
+    this.lastPushedUp.x = this.listenerUp.x;
+    this.lastPushedUp.y = this.listenerUp.y;
+    this.lastPushedUp.z = this.listenerUp.z;
     try {
       if ('positionX' in l && l.positionX) {
         if (snapImmediate) {
@@ -1340,15 +1377,15 @@ export class AudioMixer {
           l.upY.setValueAtTime(this.listenerUp.y, now);
           l.upZ.setValueAtTime(this.listenerUp.z, now);
         } else {
-          l.positionX.setTargetAtTime(px, now, 0.015);
-          l.positionY.setTargetAtTime(py, now, 0.015);
-          l.positionZ.setTargetAtTime(pz, now, 0.015);
-          l.forwardX.setTargetAtTime(this.listenerFwd.x, now, 0.015);
-          l.forwardY.setTargetAtTime(this.listenerFwd.y, now, 0.015);
-          l.forwardZ.setTargetAtTime(this.listenerFwd.z, now, 0.015);
-          l.upX.setTargetAtTime(this.listenerUp.x, now, 0.015);
-          l.upY.setTargetAtTime(this.listenerUp.y, now, 0.015);
-          l.upZ.setTargetAtTime(this.listenerUp.z, now, 0.015);
+          l.positionX.setTargetAtTime(px, now, 0.025);
+          l.positionY.setTargetAtTime(py, now, 0.025);
+          l.positionZ.setTargetAtTime(pz, now, 0.025);
+          l.forwardX.setTargetAtTime(this.listenerFwd.x, now, 0.025);
+          l.forwardY.setTargetAtTime(this.listenerFwd.y, now, 0.025);
+          l.forwardZ.setTargetAtTime(this.listenerFwd.z, now, 0.025);
+          l.upX.setTargetAtTime(this.listenerUp.x, now, 0.025);
+          l.upY.setTargetAtTime(this.listenerUp.y, now, 0.025);
+          l.upZ.setTargetAtTime(this.listenerUp.z, now, 0.025);
         }
       } else if (typeof (l as unknown as { setPosition?: (...args: number[]) => void }).setPosition === 'function') {
         (l as unknown as { setPosition: (...args: number[]) => void }).setPosition(px, py, pz);

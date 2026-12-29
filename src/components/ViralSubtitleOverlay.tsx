@@ -47,20 +47,25 @@ export const ViralSubtitleOverlay: React.FC<ViralSubtitleOverlayProps> = ({
     }
     let rafId = 0;
     let lastTick = 0;
-    const tickInterval = useExactSync ? 16 : 28;
+    const tickInterval = useExactSync ? 50 : 66;
     const tick = (now: number) => {
+      const baseMs = useExactSync && typeof audioStartPerfMs === 'number' ? audioStartPerfMs : startRef.current;
+      const nextElapsed = Math.max(0, (now - baseMs) / 1000);
       if (now - lastTick >= tickInterval) {
         lastTick = now;
-        const baseMs = useExactSync && typeof audioStartPerfMs === 'number' ? audioStartPerfMs : startRef.current;
-        setElapsedSec(Math.max(0, (now - baseMs) / 1000));
+        setElapsedSec(nextElapsed);
+      }
+      if (typeof audioDurationSec === 'number' && Number.isFinite(audioDurationSec) && nextElapsed > audioDurationSec + 0.2) {
+        rafId = 0;
+        return;
       }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [text, audioStartPerfMs, audioSynced, useExactSync]);
+  }, [text, audioStartPerfMs, audioSynced, useExactSync, audioDurationSec]);
 
   const trimmed = text.trim();
   if (!trimmed) return null;

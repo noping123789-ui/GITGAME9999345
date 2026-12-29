@@ -10,6 +10,7 @@ import { ARENA_CENTER, TerrainSystem } from './terrain';
 import { ProceduralTextureSet } from './textures';
 import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
+import { mergeStaticMeshesByMaterial } from './WeaponMeshBuilder';
 
 import type { BossHitZone } from './BossRig';
 
@@ -431,6 +432,13 @@ export class EnemyManager {
       limbs.push(leg);
     }
 
+    mergeStaticMeshesByMaterial(bodyGroup, new Set<THREE.Object3D>(limbs));
+    const coreMeshes: THREE.Mesh[] = [];
+    bodyGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.material === coreMat) coreMeshes.push(m);
+    });
+
     const y = this.terrain.getHeightAt(x, z);
     root.scale.setScalar(1.75);
     root.position.set(x, y, z);
@@ -445,7 +453,7 @@ export class EnemyManager {
       limbs,
       coreMat,
       flashCoreMat,
-      coreMeshes: [eyeL, eyeR],
+      coreMeshes,
       isFlashing: false,
       hp: 420_000_000,
       maxHp: 420_000_000,
@@ -546,6 +554,14 @@ export class EnemyManager {
 
     bodyGroup.add(armL, armR, legL, legR);
 
+    const limbs: THREE.Object3D[] = [legL, legR, armL, armR];
+    mergeStaticMeshesByMaterial(bodyGroup, new Set<THREE.Object3D>(limbs));
+    const coreMeshes: THREE.Mesh[] = [];
+    bodyGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.material === coreMat) coreMeshes.push(m);
+    });
+
     const y = this.terrain.getHeightAt(x, z);
     root.scale.setScalar(1.85);
     root.position.set(x, y, z);
@@ -557,10 +573,10 @@ export class EnemyManager {
       name: 'Cự Nhân Hắc Diện Thạch',
       root,
       bodyGroup,
-      limbs: [legL, legR, armL, armR],
+      limbs,
       coreMat,
       flashCoreMat,
-      coreMeshes: [core, visor],
+      coreMeshes,
       isFlashing: false,
       hp: 950_000_000,
       maxHp: 950_000_000,
@@ -1868,7 +1884,15 @@ export class EnemyManager {
   }
 
   public dispose() {
-    this.enemies.forEach((e) => e.bossRig?.dispose());
+    this.enemies.forEach((e) => {
+      e.bossRig?.dispose();
+      e.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh && m.geometry && !m.geometry.userData?.shared && !e.bossRig) {
+          m.geometry.dispose();
+        }
+      });
+    });
     this.geosToDispose.forEach((g) => g.dispose());
     this.matsToDispose.forEach((m) => m.dispose());
   }

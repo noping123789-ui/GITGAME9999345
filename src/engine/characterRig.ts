@@ -2170,12 +2170,12 @@ export function createHeroRig(
     getWeaponBaseWorld: (out) => weaponBaseMarker.getWorldPosition(out),
     getLeftFootWorld: (out) => {
       if (!root.visible) return out;
-      root.updateMatrixWorld(true);
+      leftLeg.bootSlot.updateWorldMatrix(true, false);
       return leftLeg.bootSlot.getWorldPosition(out);
     },
     getRightFootWorld: (out) => {
       if (!root.visible) return out;
-      root.updateMatrixWorld(true);
+      rightLeg.bootSlot.updateWorldMatrix(true, false);
       return rightLeg.bootSlot.getWorldPosition(out);
     },
     consumeFootstepSide: () => {

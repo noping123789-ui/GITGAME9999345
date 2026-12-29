@@ -245,19 +245,57 @@ export class LegionSystem {
       }
       const bob = moving ? Math.abs(Math.sin(elapsed * 9 + u.seed)) * 0.14 : 0;
 
-      this.dummy.position.set(u.x, u.y + bob, u.z);
-      this.dummy.rotation.set(0, u.yaw, 0);
-      this.dummy.scale.setScalar(1.0);
-      this.dummy.updateMatrix();
-      this.bodyInst.setMatrixAt(i, this.dummy.matrix);
-      this.headInst.setMatrixAt(i, this.dummy.matrix);
-      this.shieldInst.setMatrixAt(i, this.dummy.matrix);
+      const o = i * 16;
+      const bodyArr = this.bodyInst.instanceMatrix.array as Float32Array;
+      const headArr = this.headInst.instanceMatrix.array as Float32Array;
+      const shieldArr = this.shieldInst.instanceMatrix.array as Float32Array;
+      const bladeArr = this.bladeInst.instanceMatrix.array as Float32Array;
+      const cy = Math.cos(u.yaw);
+      const sy = Math.sin(u.yaw);
+      bodyArr[o] = cy;
+      bodyArr[o + 1] = 0;
+      bodyArr[o + 2] = -sy;
+      bodyArr[o + 3] = 0;
+      bodyArr[o + 4] = 0;
+      bodyArr[o + 5] = 1;
+      bodyArr[o + 6] = 0;
+      bodyArr[o + 7] = 0;
+      bodyArr[o + 8] = sy;
+      bodyArr[o + 9] = 0;
+      bodyArr[o + 10] = cy;
+      bodyArr[o + 11] = 0;
+      bodyArr[o + 12] = u.x;
+      bodyArr[o + 13] = u.y + bob;
+      bodyArr[o + 14] = u.z;
+      bodyArr[o + 15] = 1;
+      for (let k = 0; k < 16; k++) {
+        headArr[o + k] = bodyArr[o + k];
+        shieldArr[o + k] = bodyArr[o + k];
+      }
 
       if (u.swingTimer > 0) {
-        this.dummy.rotation.set(Math.sin((u.swingTimer / 0.25) * Math.PI) * 0.9, u.yaw, 0);
-        this.dummy.updateMatrix();
+        const rx = Math.sin((u.swingTimer / 0.25) * Math.PI) * 0.9;
+        const cx = Math.cos(rx);
+        const sx = Math.sin(rx);
+        bladeArr[o] = cy;
+        bladeArr[o + 1] = sx * sy;
+        bladeArr[o + 2] = -cx * sy;
+        bladeArr[o + 3] = 0;
+        bladeArr[o + 4] = 0;
+        bladeArr[o + 5] = cx;
+        bladeArr[o + 6] = sx;
+        bladeArr[o + 7] = 0;
+        bladeArr[o + 8] = sy;
+        bladeArr[o + 9] = -sx * cy;
+        bladeArr[o + 10] = cx * cy;
+        bladeArr[o + 11] = 0;
+        bladeArr[o + 12] = u.x;
+        bladeArr[o + 13] = u.y + bob;
+        bladeArr[o + 14] = u.z;
+        bladeArr[o + 15] = 1;
+      } else {
+        for (let k = 0; k < 16; k++) bladeArr[o + k] = bodyArr[o + k];
       }
-      this.bladeInst.setMatrixAt(i, this.dummy.matrix);
     }
 
     this.bodyInst.instanceMatrix.needsUpdate = true;

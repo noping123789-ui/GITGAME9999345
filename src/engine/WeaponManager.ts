@@ -215,10 +215,10 @@ export class WeaponManager {
     targets: DamageableTarget[],
     vfx: VfxSystem,
   ) {
-    this.states.forEach((st) => {
+    for (const st of this.states.values()) {
       if (st.specialCooldown > 0) st.specialCooldown = Math.max(0, st.specialCooldown - dt);
       if (st.orbitPulseTimer > 0) st.orbitPulseTimer = Math.max(0, st.orbitPulseTimer - dt);
-    });
+    }
 
     // Autonomous Flying Weapon Passive Pursuit Fire for Group H / Flying Weapons
     if (player && !player.dead) {
