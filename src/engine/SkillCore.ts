@@ -224,6 +224,14 @@ export interface SkillDefinition {
   combat: SkillCombatProfile;
   performance: SkillPerformanceProfile;
   status: SkillValidationStatus;
+  eteruAttackId?: string;
+  eteruKind?: 'attack' | 'block' | 'part' | 'reaction' | 'mini' | 'preset';
+  eteruRefId?: string;
+  eteruBlockId?: string;
+  eteruPartKey?: string;
+  eteruReactionKey?: string;
+  eteruPresetId?: number;
+  eteruMiniId?: string;
 }
 
 export interface SkillUpgradeState {

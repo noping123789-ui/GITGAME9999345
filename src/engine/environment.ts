@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GraphicsQuality } from '../types/game';
 import { MaterialLibrary } from './materials';
 import { SpatialHashGrid } from './SpatialHashGrid';
+import { mergeStaticMeshesByMaterial } from './WeaponMeshBuilder';
 import {
   ARENA_CENTER,
   ARENA_RADIUS,
@@ -67,6 +68,8 @@ export function createWorldEnvironment(
   const spireGeo = new THREE.ConeGeometry(8.5, 14, 4);
   const towerGeo = new THREE.CylinderGeometry(4.2, 5.0, 24, 8);
   const roofGeo = new THREE.ConeGeometry(5.5, 9, 8);
+  towerGeo.userData.shared = true;
+  roofGeo.userData.shared = true;
   geometriesToDispose.push(keepBaseGeo, upperHallGeo, spireGeo, towerGeo, roofGeo);
 
   const keepBase = new THREE.Mesh(keepBaseGeo, materials.stone);
@@ -130,6 +133,9 @@ export function createWorldEnvironment(
   const deckGeo = new THREE.BoxGeometry(15.5, 1.2, 54);
   const railGeo = new THREE.BoxGeometry(0.95, 1.8, 54);
   const postGeo = new THREE.BoxGeometry(1.5, 3.6, 1.5);
+  deckGeo.userData.shared = true;
+  railGeo.userData.shared = true;
+  postGeo.userData.shared = true;
   geometriesToDispose.push(deckGeo, railGeo, postGeo);
 
   for (const bx of [-680, 0, 680]) {
@@ -179,6 +185,11 @@ export function createWorldEnvironment(
   const runeBandGeo = new THREE.CylinderGeometry(2.45, 2.45, 2.8, 6);
   const brazierBowlGeo = new THREE.CylinderGeometry(1.4, 0.75, 1.2, 8);
   const flameOrbGeo = new THREE.OctahedronGeometry(0.9, 1);
+  pillarGeo.userData.shared = true;
+  capGeo.userData.shared = true;
+  runeBandGeo.userData.shared = true;
+  brazierBowlGeo.userData.shared = true;
+  flameOrbGeo.userData.shared = true;
   geometriesToDispose.push(pillarGeo, capGeo, runeBandGeo, brazierBowlGeo, flameOrbGeo);
 
   for (let i = 0; i < 12; i++) {
@@ -225,6 +236,7 @@ export function createWorldEnvironment(
   const altarGeo = new THREE.CylinderGeometry(18, 22, 1.8, 8);
   const monolithSwordGeo = new THREE.BoxGeometry(1.8, 22, 0.55);
   const giantCrystalGeo = new THREE.OctahedronGeometry(4.2, 0);
+  monolithSwordGeo.userData.shared = true;
   geometriesToDispose.push(altarGeo, monolithSwordGeo, giantCrystalGeo);
 
   const altar = new THREE.Mesh(altarGeo, materials.stone);
@@ -534,10 +546,10 @@ export function createWorldEnvironment(
       grassInst.count = gCount;
       grassInst.visible = true;
     } else if (quality === 'high') {
-      grassInst.count = Math.floor(gCount * 0.72);
+      grassInst.count = Math.floor(gCount * 0.60);
       grassInst.visible = true;
     } else if (quality === 'medium') {
-      grassInst.count = Math.floor(gCount * 0.34);
+      grassInst.count = Math.floor(gCount * 0.28);
       grassInst.visible = true;
     } else {
       grassInst.count = 0;
@@ -584,6 +596,33 @@ export function createWorldEnvironment(
     ob.topY = terrain.getHeightAt(ob.x, ob.z) + ob.height;
     obstacleGrid.insert(`obs-${i}`, ob.x, ob.z, ob.radius, ob);
   }
+
+  // Batch static architectural sub-groups by material (collapses ~130+ draw calls to ~12)
+  const dynamicSkip = new Set<THREE.Object3D>([waypointCrystal, eastCrystal]);
+  const existingGeos = new Set<THREE.BufferGeometry>(geometriesToDispose);
+  const batchStaticGroup = (target: THREE.Group, castShadowPred: (mat: THREE.Material) => boolean) => {
+    mergeStaticMeshesByMaterial(target, dynamicSkip, castShadowPred);
+    target.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && !dynamicSkip.has(m)) {
+        m.receiveShadow = m.material !== materials.runeGlow && m.material !== materials.emberCore;
+        if (!existingGeos.has(m.geometry)) {
+          existingGeos.add(m.geometry);
+          geometriesToDispose.push(m.geometry);
+        }
+      }
+    });
+  };
+  const castSolid = (mat: THREE.Material) => mat !== materials.runeGlow && mat !== materials.emberCore;
+  batchStaticGroup(citadelGroup, castSolid);
+  batchStaticGroup(arenaGroup, castSolid);
+  batchStaticGroup(eastGroup, castSolid);
+  batchStaticGroup(westGroup, castSolid);
+  group.children.forEach((child) => {
+    if (child.name.startsWith('CrystalBridge_') && (child as THREE.Group).isGroup) {
+      batchStaticGroup(child as THREE.Group, (mat) => mat === materials.stone);
+    }
+  });
 
   // Freeze all static world matrices once so Three.js skips hundreds of matrix recalculations per frame
   group.updateMatrixWorld(true);

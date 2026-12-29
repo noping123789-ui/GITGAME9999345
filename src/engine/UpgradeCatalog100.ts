@@ -53,24 +53,24 @@ export const ENGINE_TUNING_100 = {
   bossStaggerThresholdRatio: 0.035,
   monsterKnockbackMultiplier: 1.48,
 
-  // 2. Skill VFX Brightness & Bloom Balance (calibrated to preserve rich elemental hue)
+  // 2. Skill VFX Brightness & Bloom Balance (calibrated to preserve rich elemental hue without white washout)
   bloomStrength: {
-    initial: 0.18,
-    high: 0.17,
-    ultra: 0.21,
+    initial: 0.16,
+    high: 0.16,
+    ultra: 0.20,
     cinematic: 0.24,
   },
   bloomRadius: {
-    initial: 0.30,
-    high: 0.28,
-    ultra: 0.31,
+    initial: 0.26,
+    high: 0.26,
+    ultra: 0.30,
     cinematic: 0.34,
   },
   bloomThreshold: {
-    initial: 0.91,
-    high: 0.91,
-    ultra: 0.89,
-    cinematic: 0.87,
+    initial: 0.90,
+    high: 0.90,
+    ultra: 0.88,
+    cinematic: 0.86,
   },
   vfxHdr: {
     energyCoreGain: 0.78,
@@ -122,14 +122,14 @@ export const ENGINE_TUNING_100 = {
   pursuitTeleportDist: 36,
 
   // 5. Colossal Boss Roaming, Flee & Counter-Attack Tuning
-  bossBaseMinSpeed: 14.0,
-  bossPhase2MinSpeed: 16.5,
-  bossPhase3MinSpeed: 19.0,
-  bossFleeSpeedMult: 1.18,
+  bossBaseMinSpeed: 28.0,
+  bossPhase2MinSpeed: 33.0,
+  bossPhase3MinSpeed: 38.0,
+  bossFleeSpeedMult: 1.38,
   bossFleeMinDist: 95,
   bossFleeMaxDist: 190,
   bossWorldAggroRange: 3200,
-  ancientBossBaseSpeed: 15.0,
+  ancientBossBaseSpeed: 30.0,
 
   // 6. World-Anchored Camera & Clean HP-Only HUD
   cameraMaxFovBoost: 6.5,

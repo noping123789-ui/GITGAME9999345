@@ -1,13 +1,17 @@
 import 'dotenv/config';
 import express from 'express';
-import { spawnSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import http from 'http';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { GoogleGenAI } from '@google/genai';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import { registerPortalRoutes } from './serverPortal.ts';
+import { registerMultiplayerServer } from './serverMultiplayer.ts';
+import { registerEconomyRoutes } from './serverEconomy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -237,28 +241,40 @@ function validateExternalServiceUrl(rawUrl: string): URL {
   return parsed;
 }
 
-// Serialize Edge TTS WebSocket sessions + brief cooldown if Microsoft throttles cloud IP handshakes
-let edgeQueueTail: Promise<void> = Promise.resolve();
-let edgeLastCallEndAt = 0;
+// 2-lane Edge TTS WebSocket pool with brief stagger prevents queue-starvation aborts during bilingual exports
+const EDGE_MAX_CONCURRENCY = 2;
+let edgeActiveCount = 0;
+let edgeLastLaunchAt = 0;
 let edgeCooldownUntil = 0;
+const edgeWaiters: Array<() => void> = [];
 
 function enqueueEdgeTts<T>(task: () => Promise<T>): Promise<T> {
-  const next = edgeQueueTail.then(async () => {
-    const gapWait = Math.max(0, 380 - (Date.now() - edgeLastCallEndAt));
-    if (gapWait > 0) {
-      await new Promise((r) => setTimeout(r, gapWait));
-    }
-    try {
-      return await task();
-    } finally {
-      edgeLastCallEndAt = Date.now();
+  return new Promise<T>((resolve, reject) => {
+    const run = async () => {
+      edgeActiveCount++;
+      const waitMs = Math.max(0, 120 - (Date.now() - edgeLastLaunchAt));
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      edgeLastLaunchAt = Date.now();
+      try {
+        resolve(await task());
+      } catch (err) {
+        reject(err);
+      } finally {
+        edgeActiveCount--;
+        const next = edgeWaiters.shift();
+        if (next) next();
+      }
+    };
+    if (edgeActiveCount < EDGE_MAX_CONCURRENCY) {
+      void run();
+    } else {
+      edgeWaiters.push(() => {
+        void run();
+      });
     }
   });
-  edgeQueueTail = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
 }
 
 async function attemptEdgeTtsOnce(
@@ -267,8 +283,8 @@ async function attemptEdgeTtsOnce(
   rate: number,
 ): Promise<Buffer> {
   const tts = new MsEdgeTTS({
-    connectionTimeoutMs: 8000,
-    synthesisTimeoutMs: 14000,
+    connectionTimeoutMs: 4000,
+    synthesisTimeoutMs: 8000,
   });
 
   // Clean punctuation & escape XML — use MsEdgeTTS's built-in SSML template (pitch="+0Hz", volume="100")
@@ -279,7 +295,7 @@ async function attemptEdgeTtsOnce(
     .replace(/\s*—\s*/g, ', ')
     .replace(/\s+/g, ' ')
     .trim();
-  const safeNumericRate = Number(Math.max(0.9, Math.min(1.16, rate)).toFixed(2));
+  const safeNumericRate = Number(Math.max(0.9, Math.min(1.32, rate)).toFixed(2));
 
   try {
     await tts.setMetadata(resolved, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
@@ -305,7 +321,7 @@ async function attemptEdgeTtsOnce(
 
       const timeout = setTimeout(() => {
         doneReject(new Error('Edge Neural TTS timed out'));
-      }, 15000);
+      }, 8500);
 
       audioStream.on('data', (chunk: Buffer) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -359,7 +375,13 @@ async function synthesizeGoogleTranslateTts(
   lang = 'vi-VN',
 ): Promise<{ buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string }> {
   const tl = lang.toLowerCase().startsWith('en') ? 'en' : 'vi';
-  const parts = splitTextForHttpTts(text, 175);
+  const cleaned = text
+    .replace(/[“”„‟]/g, '"')
+    .replace(/[‘’‚‛]/g, "'")
+    .replace(/[—–]/g, ', ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const parts = splitTextForHttpTts(cleaned || text, 175);
   if (parts.length === 0) {
     throw new Error('Empty TTS text');
   }
@@ -418,24 +440,24 @@ function resolveProsodyForEdge(
   let outPitch = pitchPct;
 
   if (s.includes('mrbeast') || s.includes('hype') || s.includes('excited') || s.includes('năng lượng')) {
-    outRate = Math.min(1.12, Math.max(1.06, outRate));
+    outRate = Math.min(1.28, Math.max(1.16, outRate));
     outPitch = Math.max(-2, Math.min(2, outPitch));
   } else if (s.includes('boss')) {
-    outRate = Math.min(1.04, Math.max(0.94, outRate));
+    outRate = Math.min(1.14, Math.max(0.98, outRate));
     outPitch = Math.max(-7, Math.min(-3, outPitch));
   } else if (s.includes('rage') || s.includes('anger') || s.includes('hatred')) {
-    outRate = Math.min(1.11, Math.max(1.04, outRate));
+    outRate = Math.min(1.24, Math.max(1.12, outRate));
     outPitch = Math.max(-2, Math.min(2, outPitch));
   } else if (s.includes('epic') || s.includes('sử thi')) {
-    outRate = Math.min(1.02, Math.max(0.94, outRate));
+    outRate = Math.min(1.14, Math.max(1.0, outRate));
     outPitch = Math.max(-5, Math.min(-1, outPitch));
   } else {
-    outRate = Math.min(1.1, Math.max(0.96, outRate));
+    outRate = Math.min(1.26, Math.max(1.06, outRate));
     outPitch = Math.max(-4, Math.min(2, outPitch));
   }
 
   return {
-    rate: Math.max(0.92, Math.min(1.14, outRate)),
+    rate: Math.max(0.92, Math.min(1.3, outRate)),
     pitchPct: Math.max(-7, Math.min(3, Math.round(outPitch))),
     volumeHint: 'default',
   };
@@ -458,13 +480,7 @@ async function synthesizeEdgeTts(
   if (Date.now() >= edgeCooldownUntil) {
     try {
       const buffer = await enqueueEdgeTts(async () => {
-        try {
-          return await attemptEdgeTtsOnce(cleanText, resolved, prosody.rate);
-        } catch {
-          // Single spaced retry on transient Edge socket reset
-          await new Promise((r) => setTimeout(r, 900));
-          return await attemptEdgeTtsOnce(cleanText, resolved, prosody.rate);
-        }
+        return await attemptEdgeTtsOnce(cleanText, resolved, prosody.rate);
       });
       return {
         buffer,
@@ -475,8 +491,8 @@ async function synthesizeEdgeTts(
       };
     } catch (err) {
       lastErr = err;
-      // Brief 12s Edge cooldown so rapid game commentary won't hammer a throttled WebSocket
-      edgeCooldownUntil = Date.now() + 12_000;
+      // 3-minute cooldown skips repeated blocked Edge WebSocket handshakes so lines finish in ~150ms via HTTP TTS
+      edgeCooldownUntil = Date.now() + 180_000;
     }
   }
 
@@ -507,15 +523,18 @@ async function synthesizeEdgeTts(
     }
   }
 
-  // Fallback tier 2: Reliable HTTP chunked TTS so browser/export never stalls or fails on 502
-  try {
-    const httpRes = await synthesizeGoogleTranslateTts(cleanText, lang);
-    return {
-      ...httpRes,
-      persistCache: false,
-    };
-  } catch (httpErr) {
-    lastErr = lastErr || httpErr;
+  // Fallback tier 2: Reliable HTTP chunked TTS (with 1 fast retry) so no line is silently dropped
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const httpRes = await synthesizeGoogleTranslateTts(cleanText, lang);
+      return {
+        ...httpRes,
+        persistCache: false,
+      };
+    } catch (httpErr) {
+      lastErr = lastErr || httpErr;
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 220));
+    }
   }
 
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
@@ -650,27 +669,91 @@ async function synthesizeOmniVoiceTts(
 }
 
 async function startServer() {
-  // Auto-restore runtime AUDIO (523 .ogg + metadata) & DIALOGUE/categories (21,500 lines) on fresh GitHub clones
-  const audioIndexPath = path.resolve(__dirname, 'AUDIO', 'METADATA', 'audio_bank_index.json');
-  const dialogueCatsPath = path.resolve(__dirname, 'DIALOGUE', 'categories');
-  const setupScriptPath = path.resolve(__dirname, 'scripts', 'setup_assets.mjs');
-  const needsAssets =
-    !fs.existsSync(audioIndexPath) ||
-    !fs.existsSync(dialogueCatsPath) ||
-    fs.readdirSync(dialogueCatsPath).filter((f) => f.endsWith('.json')).length < 16;
-  if (needsAssets && fs.existsSync(setupScriptPath)) {
-    spawnSync(process.execPath, [setupScriptPath], {
-      cwd: __dirname,
-      stdio: 'inherit',
-      shell: false,
-    });
+  const app = express();
+  const httpServer = http.createServer(app);
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Security headers (no X-Frame-Options so iframe preview remains functional)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
+  // Zero-dependency Gzip compression for /api/* JSON payloads > 1KB
+  app.use('/api', (req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!acceptEnc.includes('gzip')) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (jsonStr && Buffer.byteLength(jsonStr, 'utf8') > 1024) {
+          const gz = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 6 });
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Length', String(gz.byteLength));
+          return res.send(gz);
+        }
+      } catch {
+        // Fallback to standard JSON response
+      }
+      return origJson(body);
+    }) as typeof res.json;
+    next();
+  });
+
+  app.use(express.json({ limit: '160kb' }));
+
+  // Serve packed MP3 audio bundle (/AUDIO_PACK) + transparent /AUDIO/* virtual route
+  const audioPackDir = path.resolve(__dirname, 'public', 'AUDIO_PACK');
+  const audioPackIndexPath = path.join(audioPackDir, 'audio_bank_index.json');
+  const audioPackBinPath = path.join(audioPackDir, 'audio_pack.bin');
+  if (fs.existsSync(audioPackDir)) {
+    app.use(
+      '/AUDIO_PACK',
+      express.static(audioPackDir, {
+        maxAge: isProduction ? '7d' : '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.json')) res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          else if (filePath.endsWith('.bin')) res.setHeader('Content-Type', 'application/octet-stream');
+        },
+      }),
+    );
   }
 
-  const app = express();
-  app.set('trust proxy', 1);
-  app.use(express.json({ limit: '64kb' }));
+  let audioPackBinCache: Buffer | null = null;
+  let audioPackUrlMap: Map<string, { packOffset: number; packLength: number }> | null = null;
+  const ensurePackLookup = () => {
+    if (audioPackUrlMap && audioPackBinCache) return true;
+    if (!fs.existsSync(audioPackIndexPath) || !fs.existsSync(audioPackBinPath)) return false;
+    try {
+      const idx = JSON.parse(fs.readFileSync(audioPackIndexPath, 'utf8')) as {
+        assets?: Array<{ id: string; oggUrl?: string; mp3Url?: string; packOffset?: number; packLength?: number }>;
+      };
+      const map = new Map<string, { packOffset: number; packLength: number }>();
+      for (const a of idx.assets || []) {
+        if (typeof a.packOffset !== 'number' || typeof a.packLength !== 'number') continue;
+        const slice = { packOffset: a.packOffset, packLength: a.packLength };
+        if (a.oggUrl) map.set(a.oggUrl, slice);
+        if (a.mp3Url) map.set(a.mp3Url, slice);
+      }
+      audioPackBinCache = fs.readFileSync(audioPackBinPath);
+      audioPackUrlMap = map;
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
-  // Serve generated & verified CC0 audio library directly from /AUDIO
+  // Serve loose AUDIO/ if present, otherwise resolve /AUDIO/* seamlessly from public/AUDIO_PACK/
   const audioDir = path.resolve(__dirname, 'AUDIO');
   if (fs.existsSync(audioDir)) {
     app.use(
@@ -679,12 +762,33 @@ async function startServer() {
         maxAge: isProduction ? '7d' : '1h',
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('.ogg')) res.setHeader('Content-Type', 'audio/ogg');
+          else if (filePath.endsWith('.mp3')) res.setHeader('Content-Type', 'audio/mpeg');
           else if (filePath.endsWith('.wav')) res.setHeader('Content-Type', 'audio/wav');
           else if (filePath.endsWith('.json')) res.setHeader('Content-Type', 'application/json; charset=utf-8');
         },
       }),
     );
   }
+  app.get('/AUDIO/*', (req, res, next) => {
+    if (req.path === '/AUDIO/METADATA/audio_bank_index.json' && fs.existsSync(audioPackIndexPath)) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.sendFile(audioPackIndexPath);
+      return;
+    }
+    if (!ensurePackLookup() || !audioPackUrlMap || !audioPackBinCache) {
+      next();
+      return;
+    }
+    const normalized = req.path.replace(/\.(mp3|wav)$/i, '.ogg');
+    const hit = audioPackUrlMap.get(req.path) || audioPackUrlMap.get(normalized);
+    if (!hit || hit.packOffset + hit.packLength > audioPackBinCache.byteLength) {
+      next();
+      return;
+    }
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', isProduction ? 'public, max-age=604800' : 'public, max-age=3600');
+    res.send(audioPackBinCache.subarray(hit.packOffset, hit.packOffset + hit.packLength));
+  });
 
   // Serve 21,500+ Battle Voice Dialogue Library from /DIALOGUE
   const dialogueDir = path.resolve(__dirname, 'DIALOGUE');
@@ -752,8 +856,9 @@ async function startServer() {
   const loadBaseDialogue = (): DialogueLineRecord[] => {
     if (cachedAllDialogue) return cachedAllDialogue;
     const all: DialogueLineRecord[] = [];
-    const catsDir = path.join(dialogueDir, 'categories');
-    if (fs.existsSync(catsDir)) {
+    for (const subDir of ['categories', 'categories_en']) {
+      const catsDir = path.join(dialogueDir, subDir);
+      if (!fs.existsSync(catsDir)) continue;
       for (const f of fs.readdirSync(catsDir)) {
         if (!f.endsWith('.json')) continue;
         try {
@@ -907,11 +1012,11 @@ async function startServer() {
     res.json({ ok: true, id });
   });
 
-  app.get('/api/tts/status', (_req, res) => {
+  const getTtsStatusPayload = () => {
     const liteLimited = isGeminiTtsRateLimited('gemini-3.8-flash-lite-tts');
     const flashLimited = isGeminiTtsRateLimited('gemini-3.8-flash-tts');
     const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
-    res.json({
+    return {
       edgeReady: true,
       geminiReady: hasGeminiKey && !liteLimited,
       geminiFlashReady: hasGeminiKey && !flashLimited,
@@ -919,8 +1024,20 @@ async function startServer() {
       geminiFlashRateLimited: flashLimited,
       omniVoiceReady: Boolean(process.env.OMNIVOICE_API_URL || (hasGeminiKey && !flashLimited)),
       omniVoiceCustomEndpoint: Boolean(process.env.OMNIVOICE_API_URL),
-    });
+    };
+  };
+
+  app.get('/api/tts/status', (_req, res) => {
+    res.json(getTtsStatusPayload());
   });
+
+  const portalBridge = registerPortalRoutes(app, __dirname, getTtsStatusPayload);
+  let onMatchRewardBridge: ((payload: Parameters<typeof economyBridge.handleMatchReward>[0]) => void) | null = null;
+  const mpServer = registerMultiplayerServer(app, httpServer, __dirname, portalBridge, (payload) => {
+    onMatchRewardBridge?.(payload);
+  });
+  const economyBridge = registerEconomyRoutes(app, __dirname, portalBridge, () => mpServer.getMultiplayerLiveStats());
+  onMatchRewardBridge = economyBridge.handleMatchReward;
 
   app.post('/api/tts', async (req, res) => {
     try {
@@ -958,6 +1075,7 @@ async function startServer() {
         res.setHeader('Content-Type', cached.mimeType);
         res.setHeader('X-TTS-Provider', `${cached.providerLabel} (cached)`);
         res.setHeader('X-TTS-Voice', cached.voiceLabel);
+        res.setHeader('X-TTS-Lang', rawLang);
         res.send(cached.buffer);
         return;
       }
@@ -1049,6 +1167,7 @@ async function startServer() {
       res.setHeader('Content-Type', result.mimeType);
       res.setHeader('X-TTS-Provider', result.providerLabel);
       res.setHeader('X-TTS-Voice', result.voiceLabel);
+      res.setHeader('X-TTS-Lang', rawLang);
       res.send(result.buffer);
       return;
     } catch (err) {
@@ -1075,6 +1194,21 @@ async function startServer() {
     }
   });
 
+  // Safe scoped JSON error handler for /api/* (never leaks stack traces)
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : 400;
+    const msg =
+      status === 413
+        ? 'Dung lượng dữ liệu gửi lên vượt quá giới hạn cho phép.'
+        : 'Yêu cầu JSON không hợp lệ hoặc máy chủ đang bận.';
+    if (!res.headersSent) {
+      res.status(status >= 400 && status < 600 ? status : 400).json({ error: msg });
+    }
+  });
+
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -1082,19 +1216,73 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    if (!process.env.DISABLE_HMR) {
+      process.env.DISABLE_HMR = 'true';
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: process.env.DISABLE_HMR !== 'true',
+        ws: process.env.DISABLE_HMR !== 'true' ? {} : false,
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
       },
       appType: 'spa',
     });
+    if (process.env.DISABLE_HMR === 'true') {
+      app.use((req, res, next) => {
+        if (req.path !== '/@vite/client') {
+          next();
+          return;
+        }
+        const origEnd = res.end.bind(res);
+        const chunks: Buffer[] = [];
+        res.write = ((chunk: unknown, encoding?: BufferEncoding, cb?: (err?: Error | null) => void) => {
+          if (chunk !== undefined && chunk !== null) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8'));
+          }
+          if (typeof cb === 'function') cb();
+          return true;
+        }) as typeof res.write;
+        res.end = ((chunk?: unknown, encoding?: BufferEncoding | (() => void), cb?: () => void) => {
+          const enc = typeof encoding === 'string' ? encoding : 'utf8';
+          const doneCb = typeof encoding === 'function' ? encoding : cb;
+          if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc));
+          }
+          let body = Buffer.concat(chunks).toString('utf8');
+          body = body
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR disabled in server middlewareMode */',
+            )
+            .replace(
+              'setupForwardConsoleHandler(transport, forwardConsole);',
+              '/* Forward console disabled with HMR */',
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("send was called before connect");',
+              'else return;',
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("invoke was called before connect");',
+              'else return;',
+            );
+          res.removeHeader('Content-Length');
+          res.removeHeader('ETag');
+          const buf = Buffer.from(body, 'utf8');
+          res.setHeader('Content-Length', String(buf.byteLength));
+          return origEnd(buf, doneCb);
+        }) as typeof res.end;
+        next();
+      });
+    }
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Omega Realm Server] Listening on http://0.0.0.0:${PORT} (${isProduction ? 'prod' : 'dev'})`);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Omega Realm Server] HTTP + WebSocket (/ws/battle) listening on http://0.0.0.0:${PORT} (${isProduction ? 'prod' : 'dev'})`);
   });
 }
 

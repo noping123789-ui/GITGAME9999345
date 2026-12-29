@@ -146,7 +146,7 @@ export function createDefaultSaveState(): PlayerRpgSaveState {
       missionProgress: {},
     },
     settings: {
-      quality: 'high',
+      quality: 'medium',
       timeOfDay: 'day',
       playerImmortal: false,
       autoBattle: false,

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GraphicsQuality } from '../types/game';
+import type { EteruVFXLibrary } from './EteruVFXLibrary';
+import { getEteruVfxMode } from './EteruWarehouse';
 import { ENGINE_TUNING_100, getVfxIntensity } from './UpgradeCatalog100';
 
 interface ParticleSlot {
@@ -63,8 +65,6 @@ interface SlashArcSlot {
 }
 
 interface MeteorSlot {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
   active: boolean;
   x: number;
   y: number;
@@ -235,9 +235,12 @@ interface TimeFreezeDomeSlot {
 }
 
 interface AfterimageSlot {
-  group: THREE.Group;
-  mat: THREE.MeshBasicMaterial;
   active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  colorHex: number;
   life: number;
   maxLife: number;
 }
@@ -260,6 +263,7 @@ const MAX_DRAGONS = 6;
 const MAX_PORTALS = 8;
 const MAX_TIME_DOMES = 4;
 const MAX_AFTERIMAGES = 16;
+const MAX_LIGHTNING_BOLTS = 10;
 const AMBIENT_EMBERS = 75;
 const TRAIL_SAMPLES = 12;
 
@@ -283,6 +287,7 @@ export class VfxSystem {
   private beamStreaks: StreakMeshSlot[] = [];
   private magicCircles: MagicCircleSlot[] = [];
   private slashArcs: SlashArcSlot[] = [];
+  private meteorInst: THREE.InstancedMesh;
   private meteors: MeteorSlot[] = [];
   private energyDomes: EnergyDomeSlot[] = [];
 
@@ -295,7 +300,14 @@ export class VfxSystem {
   private trailHistory: { base: THREE.Vector3; tip: THREE.Vector3; alpha: number }[] = [];
   private trailActive = false;
 
-  private lightningLines: { line: THREE.Line; life: number }[] = [];
+  private lightningPool: {
+    line: THREE.Line;
+    posAttr: THREE.BufferAttribute;
+    positions: Float32Array;
+    mat: THREE.LineBasicMaterial;
+    active: boolean;
+    life: number;
+  }[] = [];
 
   private isSoftwareGl = false;
   private quality: GraphicsQuality = 'high';
@@ -303,8 +315,11 @@ export class VfxSystem {
   private activeParticleCount = 0;
   private activeTelegraphCount = 0;
   private activeProjectileCount = 0;
+  private particleCursor = 0;
+  private debrisCursor = 0;
   private readonly _telegraphHit = { cx: 0, cz: 0, radius: 0 };
   private envImpactCb?: (x: number, y: number, z: number, radius: number) => void;
+  private eteru: EteruVFXLibrary | null = null;
   private ambientFrameSkip = 0;
   private lightFlashes: LightFlashSlot[] = [];
   private groundCracks: GroundCrackSlot[] = [];
@@ -315,10 +330,13 @@ export class VfxSystem {
   private skyDragons: SkyDragonSlot[] = [];
   private spacePortals: SpacePortalSlot[] = [];
   private timeFreezeDomes: TimeFreezeDomeSlot[] = [];
+  private afterimageBodyInst: THREE.InstancedMesh;
+  private afterimageHeadInst: THREE.InstancedMesh;
   private afterimages: AfterimageSlot[] = [];
 
   private readonly dummy = new THREE.Object3D();
   private readonly pColor = new THREE.Color();
+  private readonly _cullSphere = new THREE.Sphere();
   private readonly _axis = new THREE.Vector3();
   private readonly _mid = new THREE.Vector3();
   private readonly _toCam = new THREE.Vector3();
@@ -567,26 +585,26 @@ export class VfxSystem {
       });
     }
 
-    // 7. Falling Sky Meteors & Vạn Kiếm Quy Tông Spirit Swords
+    // 7. Falling Sky Meteors & Vạn Kiếm Quy Tông Spirit Swords (1 GPU InstancedMesh draw call)
     const meteorGeo = new THREE.ConeGeometry(0.42, 2.5, 6);
     meteorGeo.rotateX(Math.PI); // tip pointing downward!
     this.geosToDispose.push(meteorGeo);
+    const meteorMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.matsToDispose.push(meteorMat);
+    this.meteorInst = new THREE.InstancedMesh(meteorGeo, meteorMat, MAX_METEORS);
+    this.meteorInst.frustumCulled = false;
+    this.meteorInst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_METEORS * 3), 3);
+    this.meteorInst.count = 0;
+    this.group.add(this.meteorInst);
     for (let i = 0; i < MAX_METEORS; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xff6b2b,
-        transparent: true,
-        opacity: 0.95,
-      });
-      this.matsToDispose.push(mat);
-      const mesh = new THREE.Mesh(meteorGeo, mat);
-      mesh.visible = false;
-      this.group.add(mesh);
       this.meteors.push({
-        mesh,
-        mat,
         active: false,
         x: 0,
-        y: 0,
+        y: -999,
         z: 0,
         targetY: 0,
         vy: -36,
@@ -1067,34 +1085,56 @@ export class VfxSystem {
       });
     }
 
-    // 19. Afterimage Ghost Pool
+    // 19. GPU-Instanced Afterimage Ghost Pool (2 draw calls instead of 32)
     const torsoGhostGeo = new THREE.BoxGeometry(0.55, 0.9, 0.3);
+    torsoGhostGeo.translate(0, 1.0, 0);
     const headGhostGeo = new THREE.SphereGeometry(0.22, 8, 6);
+    headGhostGeo.translate(0, 1.68, 0);
     this.geosToDispose.push(torsoGhostGeo, headGhostGeo);
+    const ghostMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.matsToDispose.push(ghostMat);
+    this.afterimageBodyInst = new THREE.InstancedMesh(torsoGhostGeo, ghostMat, MAX_AFTERIMAGES);
+    this.afterimageHeadInst = new THREE.InstancedMesh(headGhostGeo, ghostMat, MAX_AFTERIMAGES);
+    for (const inst of [this.afterimageBodyInst, this.afterimageHeadInst]) {
+      inst.frustumCulled = false;
+      inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_AFTERIMAGES * 3), 3);
+      inst.count = 0;
+      this.group.add(inst);
+    }
     for (let i = 0; i < MAX_AFTERIMAGES; i++) {
-      const grp = new THREE.Group();
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      this.matsToDispose.push(mat);
-      const body = new THREE.Mesh(torsoGhostGeo, mat);
-      body.position.y = 1.0;
-      const head = new THREE.Mesh(headGhostGeo, mat);
-      head.position.y = 1.68;
-      grp.add(body, head);
-      grp.visible = false;
-      this.group.add(grp);
       this.afterimages.push({
-        group: grp,
-        mat,
         active: false,
+        x: 0,
+        y: -999,
+        z: 0,
+        yaw: 0,
+        colorHex: 0x38bdf8,
         life: 0,
         maxLife: 0.42,
       });
+    }
+
+    // 20. Pre-allocated Lightning Bolt Pool (zero mid-combat BufferGeometry/Material churn)
+    const segs = 10;
+    for (let i = 0; i < MAX_LIGHTNING_BOLTS; i++) {
+      const positions = new Float32Array((segs + 1) * 3);
+      const geo = new THREE.BufferGeometry();
+      const posAttr = new THREE.BufferAttribute(positions, 3);
+      geo.setAttribute('position', posAttr);
+      this.geosToDispose.push(geo);
+      const mat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+      this.matsToDispose.push(mat);
+      const line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      line.visible = false;
+      this.group.add(line);
+      this.lightningPool.push({ line, posAttr, positions, mat, active: false, life: 0 });
     }
   }
 
@@ -1113,19 +1153,34 @@ export class VfxSystem {
     this.quality = q;
     const base =
       q === 'low'
-        ? 220
+        ? 140
         : q === 'medium'
-          ? 420
+          ? 260
           : q === 'high'
-            ? 640
+            ? 420
             : q === 'ultra'
-              ? 1000
+              ? 760
               : MAX_PARTICLES;
-    this.activeParticleBudget = this.isSoftwareGl ? Math.min(base, 420) : base;
+    this.activeParticleBudget = this.isSoftwareGl ? Math.min(base, 260) : base;
   }
 
   public setEnvironmentImpactCallback(cb: (x: number, y: number, z: number, radius: number) => void) {
     this.envImpactCb = cb;
+  }
+
+  public setEteruLibrary(lib: EteruVFXLibrary | null) {
+    this.eteru = lib;
+  }
+
+  private useEteruReplace(): boolean {
+    return this.eteru !== null && getEteruVfxMode() === 'eteru_replace';
+  }
+
+  private isCoolHex(hex: number): boolean {
+    const r = (hex >> 16) & 255;
+    const g = (hex >> 8) & 255;
+    const b = hex & 255;
+    return b > r * 1.12 || (g > r * 1.15 && b > r);
   }
 
   public getActiveParticleCount(): number {
@@ -1251,6 +1306,11 @@ export class VfxSystem {
     duration = 1.15,
   ) {
     if (!this.isNearCamera(x, z, 165 * 165)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnRunicRing(x, y, z, pal, radius, duration, 1.35, 14);
+      return;
+    }
     for (let i = 0; i < MAX_CIRCLES; i++) {
       const c = this.magicCircles[i];
       if (!c.active) {
@@ -1281,6 +1341,12 @@ export class VfxSystem {
     forwardSpeed = 16,
     duration = 0.42,
   ) {
+    if (!this.isNearCamera(x, z, 155 * 155)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnWindCrescent(x, y, z, yaw, pal, Math.max(2.6, endScale * 0.85), forwardSpeed, duration, tiltZ);
+      return;
+    }
     for (let i = 0; i < MAX_SLASH_ARCS; i++) {
       const s = this.slashArcs[i];
       if (!s.active) {
@@ -1321,10 +1387,6 @@ export class VfxSystem {
         m.vy = isSword ? -48 : -38;
         m.colorHex = colorHex;
         m.isSword = isSword;
-        m.mat.color.setHex(colorHex);
-        m.mesh.position.set(m.x, m.y, m.z);
-        m.mesh.scale.set(isSword ? 0.55 : 1.45, isSword ? 1.55 : 1.3, isSword ? 0.55 : 1.45);
-        m.mesh.visible = true;
         return;
       }
     }
@@ -1339,6 +1401,16 @@ export class VfxSystem {
     maxRadius = 6.5,
     duration = 0.62,
   ) {
+    if (!this.isNearCamera(x, z, 155 * 155)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      if (this.isCoolHex(colorHex)) {
+        this.eteru!.spawnWaterBarrier(x, y, z, pal, maxRadius, Math.max(0.75, duration));
+      } else {
+        this.eteru!.spawnHexBarrier(x, y, z, pal, maxRadius, Math.max(0.75, duration));
+      }
+      return;
+    }
     for (let i = 0; i < MAX_DOMES; i++) {
       const d = this.energyDomes[i];
       if (!d.active) {
@@ -1384,11 +1456,14 @@ export class VfxSystem {
   }
 
   public spawnChargeInward(x: number, y: number, z: number, colorHex: number, count = 18, radius = 2.6) {
+    if (!this.isNearCamera(x, z, 130 * 130)) return;
     let spawned = 0;
     const limit = Math.min(MAX_PARTICLES, this.activeParticleBudget);
-    for (let i = 0; i < limit && spawned < count; i++) {
+    for (let k = 0; k < limit && spawned < count; k++) {
+      const i = (this.particleCursor + k) % limit;
       const p = this.particles[i];
       if (!p.active) {
+        this.particleCursor = (i + 1) % limit;
         const theta = Math.random() * Math.PI * 2;
         const phi = (Math.random() - 0.3) * Math.PI * 0.8;
         const r = radius * (0.65 + Math.random() * 0.55);
@@ -1428,6 +1503,7 @@ export class VfxSystem {
   }
 
   public spawnGroundCrack(x: number, y: number, z: number, radius = 4.5, isLava = false) {
+    if (!this.isNearCamera(x, z, 150 * 150)) return;
     let slot = this.groundCracks.find((c) => !c.active);
     if (!slot) {
       // Recycle oldest
@@ -1452,9 +1528,11 @@ export class VfxSystem {
     this.spawnShockwave(x, y, z, 0xd6d3d1, 0.5, radius * 1.15, 0.45);
     this.envImpactCb?.(x, y, z, radius);
     let spawned = 0;
-    for (let i = 0; i < MAX_DEBRIS && spawned < count; i++) {
+    for (let k = 0; k < MAX_DEBRIS && spawned < count; k++) {
+      const i = (this.debrisCursor + k) % MAX_DEBRIS;
       const d = this.debrisSlots[i];
       if (!d.active) {
+        this.debrisCursor = (i + 1) % MAX_DEBRIS;
         const ang = Math.random() * Math.PI * 2;
         const spd = 3.5 + Math.random() * (radius * 1.6);
         d.active = true;
@@ -1508,7 +1586,14 @@ export class VfxSystem {
     radius = 1.6,
     height = 16,
     duration = 0.95,
+    withLightFlash = true,
   ) {
+    if (!this.isNearCamera(x, z, 175 * 175)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnVolumePlume(x, y, z, pal, Math.max(2.2, radius * 1.45), Math.max(6.2, height * 0.55), duration);
+      return;
+    }
     let slot = this.pillars.find((p) => !p.active);
     if (!slot) slot = this.pillars[0];
     slot.active = true;
@@ -1522,7 +1607,9 @@ export class VfxSystem {
     slot.group.position.set(x, y, z);
     slot.group.scale.set(radius, 0.2, radius);
     slot.group.visible = true;
-    this.spawnLightFlash(x, y + 2, z, colorHex, 8, 18, duration * 0.6);
+    if (withLightFlash) {
+      this.spawnLightFlash(x, y + 2, z, colorHex, 8, 18, duration * 0.6);
+    }
   }
 
   public spawnVortex(
@@ -1534,6 +1621,12 @@ export class VfxSystem {
     height = 10,
     duration = 1.35,
   ) {
+    if (!this.isNearCamera(x, z, 165 * 165)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnPortalGate(x, y, z, pal, Math.max(2.6, radius * 0.72), duration, 0, true);
+      return;
+    }
     let slot = this.vortexes.find((v) => !v.active);
     if (!slot) slot = this.vortexes[0];
     slot.active = true;
@@ -1560,6 +1653,13 @@ export class VfxSystem {
     colorHex: number,
     isPhoenix = false,
   ) {
+    if (!this.isNearCamera(tx, tz, 175 * 175) && !this.isNearCamera(sx, sz, 175 * 175)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnArcLightning(sx, sy + 1.4, sz, tx, ty + 1.2, tz, pal, 0.48, 0.42, 1.0);
+      this.eteru!.spawnSolarOrb(tx, ty + 1.3, tz, pal, isPhoenix ? 2.8 : 2.3, 0.85);
+      return;
+    }
     let slot = this.skyDragons.find((d) => !d.active);
     if (!slot) slot = this.skyDragons[0];
     slot.active = true;
@@ -1583,6 +1683,11 @@ export class VfxSystem {
   }
 
   public spawnSpacePortal(x: number, y: number, z: number, colorHex: number, radius = 2.4) {
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnPortalGate(x, y, z, pal, Math.max(2.2, radius), 1.15, Math.random() * Math.PI, false);
+      return;
+    }
     let slot = this.spacePortals.find((p) => !p.active);
     if (!slot) slot = this.spacePortals[0];
     slot.active = true;
@@ -1598,6 +1703,12 @@ export class VfxSystem {
   }
 
   public spawnTimeFreezeDome(x: number, y: number, z: number, radius = 8.5) {
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(0x67e8f9);
+      this.eteru!.spawnWaterBarrier(x, y, z, pal, Math.max(3.8, radius * 0.92), 1.15);
+      this.eteru!.spawnRunicRing(x, y, z, pal, Math.max(3.8, radius * 0.95), 1.25, 0.7, 16);
+      return;
+    }
     let slot = this.timeFreezeDomes.find((d) => !d.active);
     if (!slot) slot = this.timeFreezeDomes[0];
     slot.active = true;
@@ -1616,13 +1727,13 @@ export class VfxSystem {
     let slot = this.afterimages.find((a) => !a.active);
     if (!slot) slot = this.afterimages[0];
     slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.yaw = yaw;
+    slot.colorHex = colorHex;
     slot.life = 0;
     slot.maxLife = 0.42;
-    slot.mat.color.setHex(colorHex);
-    slot.mat.opacity = 0.55;
-    slot.group.position.set(x, y, z);
-    slot.group.rotation.y = yaw;
-    slot.group.visible = true;
   }
 
   public spawnIllusoryDashClones(
@@ -1698,6 +1809,7 @@ export class VfxSystem {
     count = 6,
     radius = 4.2,
   ) {
+    if (!this.isNearCamera(cx, cz, 155 * 155)) return;
     const swords = Math.max(3, Math.min(8, count));
     for (let i = 0; i < swords; i++) {
       const ang = (i / swords) * Math.PI * 2;
@@ -1711,6 +1823,16 @@ export class VfxSystem {
   }
 
   public spawnChiExplosion(x: number, y: number, z: number, colorHex: number, radius: number) {
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnSolarOrb(x, y + 1.15, z, pal, Math.max(1.9, radius * 0.48), 0.72);
+      if (this.isCoolHex(colorHex)) {
+        this.eteru!.spawnWaterBarrier(x, y, z, pal, Math.max(3.2, radius * 0.92), 0.78);
+      } else {
+        this.eteru!.spawnHexBarrier(x, y, z, pal, Math.max(3.2, radius * 0.92), 0.78);
+      }
+      return;
+    }
     this.spawnShockwave(x, y, z, colorHex, 0.5, radius * 1.25, 0.5);
     this.spawnShockwave(x, y + 0.18, z, colorHex, 0.32, radius * 0.85, 0.35);
     this.spawnEnergyDome(x, y, z, colorHex, Math.max(2.6, radius * 0.84), 0.52);
@@ -1732,9 +1854,12 @@ export class VfxSystem {
     if (!this.isNearCamera(x, z, 135 * 135)) return;
     let spawned = 0;
     const limit = Math.min(MAX_PARTICLES, this.activeParticleBudget);
-    for (let i = 0; i < limit && spawned < count; i++) {
+    if (this.activeParticleCount >= limit * 0.88) return;
+    for (let k = 0; k < limit && spawned < count; k++) {
+      const i = (this.particleCursor + k) % limit;
       const p = this.particles[i];
       if (!p.active) {
+        this.particleCursor = (i + 1) % limit;
         p.active = true;
         p.x = x;
         p.y = y;
@@ -1766,6 +1891,11 @@ export class VfxSystem {
     duration = 0.48,
   ) {
     if (!this.isNearCamera(x, z, 165 * 165)) return;
+    if (this.useEteruReplace() && endScale >= 6.0) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnRunicRing(x, y, z, pal, Math.max(2.8, endScale * 0.85), Math.max(0.55, duration), 1.6, 12);
+      return;
+    }
     for (let i = 0; i < MAX_SHOCKWAVES; i++) {
       const sw = this.shockwaves[i];
       if (!sw.active) {
@@ -1891,40 +2021,58 @@ export class VfxSystem {
   }
 
   public spawnLightningBolt(x: number, yGround: number, z: number, colorHex = 0x38bdf8) {
-    const pts: THREE.Vector3[] = [];
+    if (!this.isNearCamera(x, z, 175 * 175)) return;
+    if (this.useEteruReplace()) {
+      const pal = this.eteru!.paletteFromHex(colorHex);
+      this.eteru!.spawnArcLightning(x + (Math.random() - 0.5) * 1.8, yGround + 20, z + (Math.random() - 0.5) * 1.8, x, yGround, z, pal, 0.5, 0.36, 1.25);
+      return;
+    }
+    let slot = this.lightningPool.find((b) => !b.active);
+    if (!slot) slot = this.lightningPool[0];
     const segs = 10;
+    const pos = slot.positions;
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       const jitter = i === 0 || i === segs ? 0 : 0.85;
-      pts.push(
-        new THREE.Vector3(
-          x + (Math.random() - 0.5) * jitter,
-          yGround + (1 - t) * 18,
-          z + (Math.random() - 0.5) * jitter,
-        ),
-      );
+      const idx = i * 3;
+      pos[idx] = x + (Math.random() - 0.5) * jitter;
+      pos[idx + 1] = yGround + (1 - t) * 18;
+      pos[idx + 2] = z + (Math.random() - 0.5) * jitter;
     }
-    const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    const mat = new THREE.LineBasicMaterial({ color: colorHex });
-    const line = new THREE.Line(geo, mat);
-    this.group.add(line);
-    this.lightningLines.push({ line, life: 0.28 });
+    slot.posAttr.needsUpdate = true;
+    slot.mat.color.setHex(colorHex);
+    slot.active = true;
+    slot.life = 0.28;
+    slot.line.visible = true;
     this.spawnBeamStreak(x, yGround, z, x, yGround + 18, z, colorHex, 1.45, 0.25);
   }
 
   public pushTrailSample(base: THREE.Vector3, tip: THREE.Vector3, active: boolean, colorHex: number) {
+    const wasActive = this.trailActive;
     this.trailActive = active;
     if (active) {
       (this.trailMesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
     }
-    for (let i = TRAIL_SAMPLES - 1; i > 0; i--) {
-      this.trailHistory[i].base.copy(this.trailHistory[i - 1].base);
-      this.trailHistory[i].tip.copy(this.trailHistory[i - 1].tip);
-      this.trailHistory[i].alpha = this.trailHistory[i - 1].alpha * 0.84;
+    const jumped =
+      !wasActive ||
+      this.trailHistory[0].base.distanceToSquared(base) > 36 ||
+      this.trailHistory[0].tip.distanceToSquared(tip) > 49;
+    if (jumped) {
+      for (let i = 0; i < TRAIL_SAMPLES; i++) {
+        this.trailHistory[i].base.copy(base);
+        this.trailHistory[i].tip.copy(tip);
+        this.trailHistory[i].alpha = active && i === 0 ? 1 : 0;
+      }
+    } else {
+      for (let i = TRAIL_SAMPLES - 1; i > 0; i--) {
+        this.trailHistory[i].base.copy(this.trailHistory[i - 1].base);
+        this.trailHistory[i].tip.copy(this.trailHistory[i - 1].tip);
+        this.trailHistory[i].alpha = this.trailHistory[i - 1].alpha * 0.84;
+      }
+      this.trailHistory[0].base.copy(base);
+      this.trailHistory[0].tip.copy(tip);
+      this.trailHistory[0].alpha = active ? 1 : 0;
     }
-    this.trailHistory[0].base.copy(base);
-    this.trailHistory[0].tip.copy(tip);
-    this.trailHistory[0].alpha = active ? 1 : 0;
 
     let anyVisible = false;
     for (let i = 0; i < TRAIL_SAMPLES; i++) {
@@ -1949,6 +2097,7 @@ export class VfxSystem {
     cameraPos?: THREE.Vector3,
     elapsed = 0,
     targetLookup?: (id: string) => THREE.Vector3 | null,
+    frustum?: THREE.Frustum,
   ) {
     const camPos = cameraPos || this._fallbackCam;
     if (cameraPos) {
@@ -1973,27 +2122,21 @@ export class VfxSystem {
       this.ambientInst.instanceMatrix.needsUpdate = true;
     }
 
-    // 1. Update Instanced Particles with High-Water-Mark Buffer Upload
-    let anyParticle = false;
+    // 1. Update Instanced Particles with Dense Compaction & Direct Matrix Array Writes
     let activeCount = 0;
-    let maxIdx = -1;
+    const pMatArr = this.particleInst.instanceMatrix.array as Float32Array;
+    const pColArr = this.particleInst.instanceColor
+      ? (this.particleInst.instanceColor.array as Float32Array)
+      : null;
     const loopLimit = Math.min(MAX_PARTICLES, Math.max(24, this.activeParticleBudget));
     for (let i = 0; i < loopLimit; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
-      anyParticle = true;
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        this.dummy.position.set(0, -999, 0);
-        this.dummy.scale.setScalar(0.0001);
-        this.dummy.updateMatrix();
-        this.particleInst.setMatrixAt(i, this.dummy.matrix);
-        if (i > maxIdx) maxIdx = i;
         continue;
       }
-      activeCount++;
-      if (i > maxIdx) maxIdx = i;
 
       if (p.attractK !== 0) {
         const dx = p.x - p.tx;
@@ -2013,29 +2156,51 @@ export class VfxSystem {
       p.vz *= 0.96;
 
       const t = p.life / p.maxLife;
-      this.dummy.position.set(p.x, p.y, p.z);
-      this.dummy.rotation.set(p.life * 6, p.life * 4, 0);
-      this.dummy.scale.setScalar(p.size * t);
-      this.dummy.updateMatrix();
-      this.particleInst.setMatrixAt(i, this.dummy.matrix);
+      const sc = p.size * t;
+      const rx = p.life * 6;
+      const ry = p.life * 4;
+      const cx = Math.cos(rx);
+      const sx = Math.sin(rx);
+      const cy = Math.cos(ry);
+      const sy = Math.sin(ry);
+      // Fast XYZ rotation (rz = 0) * uniform scale + translate directly into column-major mat4
+      const o = activeCount * 16;
+      pMatArr[o] = cy * sc;
+      pMatArr[o + 1] = sx * sy * sc;
+      pMatArr[o + 2] = -cx * sy * sc;
+      pMatArr[o + 3] = 0;
+      pMatArr[o + 4] = 0;
+      pMatArr[o + 5] = cx * sc;
+      pMatArr[o + 6] = sx * sc;
+      pMatArr[o + 7] = 0;
+      pMatArr[o + 8] = sy * sc;
+      pMatArr[o + 9] = -sx * cy * sc;
+      pMatArr[o + 10] = cx * cy * sc;
+      pMatArr[o + 11] = 0;
+      pMatArr[o + 12] = p.x;
+      pMatArr[o + 13] = p.y;
+      pMatArr[o + 14] = p.z;
+      pMatArr[o + 15] = 1;
 
-      this.pColor
-        .copy(p.color)
-        .multiplyScalar((ENGINE_TUNING_100.vfxHdr.particleBaseGain + t * ENGINE_TUNING_100.vfxHdr.particleLifeGain) * vfxScale);
-      this.particleInst.setColorAt(i, this.pColor);
+      if (pColArr) {
+        const gain = (ENGINE_TUNING_100.vfxHdr.particleBaseGain + t * ENGINE_TUNING_100.vfxHdr.particleLifeGain) * vfxScale;
+        const co = activeCount * 3;
+        pColArr[co] = p.color.r * gain;
+        pColArr[co + 1] = p.color.g * gain;
+        pColArr[co + 2] = p.color.b * gain;
+      }
+      activeCount++;
     }
     this.activeParticleCount = activeCount;
-    const renderCount = maxIdx >= 0 ? Math.min(MAX_PARTICLES, maxIdx + 1) : 0;
-    this.particleInst.count = renderCount;
-    if (anyParticle) {
-      const uploadCount = Math.max(1, renderCount);
+    this.particleInst.count = activeCount;
+    if (activeCount > 0) {
       this.particleInst.instanceMatrix.needsUpdate = true;
       this.particleInst.instanceMatrix.clearUpdateRanges();
-      this.particleInst.instanceMatrix.addUpdateRange(0, uploadCount * 16);
+      this.particleInst.instanceMatrix.addUpdateRange(0, activeCount * 16);
       if (this.particleInst.instanceColor) {
         this.particleInst.instanceColor.needsUpdate = true;
         this.particleInst.instanceColor.clearUpdateRanges();
-        this.particleInst.instanceColor.addUpdateRange(0, uploadCount * 3);
+        this.particleInst.instanceColor.addUpdateRange(0, activeCount * 3);
       }
     }
 
@@ -2074,7 +2239,7 @@ export class VfxSystem {
     }
     this.activeTelegraphCount = telAlive;
 
-    // 4. GLSL Magic Circles
+    // 4. GLSL Magic Circles (frustum-culled uniform & transform updates)
     for (let i = 0; i < MAX_CIRCLES; i++) {
       const c = this.magicCircles[i];
       if (!c.active) continue;
@@ -2084,6 +2249,15 @@ export class VfxSystem {
         c.active = false;
         c.mesh.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.copy(c.mesh.position);
+          this._cullSphere.radius = c.radius * 1.3;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            c.mesh.visible = false;
+            continue;
+          }
+          c.mesh.visible = true;
+        }
         c.uniforms.uTime.value = elapsed;
         c.uniforms.uProgress.value = t;
         const grow = THREE.MathUtils.lerp(0.75, 1.08, Math.min(1, t * 2.5));
@@ -2109,24 +2283,43 @@ export class VfxSystem {
       }
     }
 
-    // 6. Sky Meteors & Vạn Kiếm Spirit Swords
+    // 6. GPU-Instanced Sky Meteors & Vạn Kiếm Spirit Swords
+    let mCount = 0;
     for (let i = 0; i < MAX_METEORS; i++) {
       const m = this.meteors[i];
       if (!m.active) continue;
       m.y += m.vy * dt;
-      m.mesh.position.set(m.x, m.y, m.z);
       if (Math.random() < 0.28) {
         this.spawnBurst(m.x, m.y + 0.8, m.z, m.colorHex, 1, 3.0, 0.72, 2);
       }
       if (m.y <= m.targetY) {
         m.active = false;
-        m.mesh.visible = false;
         this.spawnShockwave(m.x, m.targetY, m.z, m.colorHex, 0.5, m.isSword ? 4.2 : 7.5, 0.42);
         this.spawnBurst(m.x, m.targetY + 0.8, m.z, m.colorHex, m.isSword ? 10 : 18, 8.5, 1.1);
+        continue;
+      }
+      this.dummy.position.set(m.x, m.y, m.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(m.isSword ? 0.55 : 1.45, m.isSword ? 1.55 : 1.3, m.isSword ? 0.55 : 1.45);
+      this.dummy.updateMatrix();
+      this.meteorInst.setMatrixAt(mCount, this.dummy.matrix);
+      this.pColor.setHex(m.colorHex);
+      this.meteorInst.setColorAt(mCount, this.pColor);
+      mCount++;
+    }
+    this.meteorInst.count = mCount;
+    if (mCount > 0) {
+      this.meteorInst.instanceMatrix.clearUpdateRanges();
+      this.meteorInst.instanceMatrix.addUpdateRange(0, mCount * 16);
+      this.meteorInst.instanceMatrix.needsUpdate = true;
+      if (this.meteorInst.instanceColor) {
+        this.meteorInst.instanceColor.clearUpdateRanges();
+        this.meteorInst.instanceColor.addUpdateRange(0, mCount * 3);
+        this.meteorInst.instanceColor.needsUpdate = true;
       }
     }
 
-    // 7. Volumetric Fresnel Energy Domes
+    // 7. Volumetric Fresnel Energy Domes (frustum-culled shader uniform updates)
     for (let i = 0; i < MAX_DOMES; i++) {
       const d = this.energyDomes[i];
       if (!d.active) continue;
@@ -2136,6 +2329,15 @@ export class VfxSystem {
         d.active = false;
         d.mesh.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.copy(d.mesh.position);
+          this._cullSphere.radius = d.maxRadius + 1.5;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            d.mesh.visible = false;
+            continue;
+          }
+          d.mesh.visible = true;
+        }
         d.uniforms.uTime.value = elapsed;
         d.uniforms.uProgress.value = t;
         const ease = 1 - Math.pow(1 - t, 3);
@@ -2232,15 +2434,14 @@ export class VfxSystem {
     }
     this.activeProjectileCount = projAlive;
 
-    // 10. Lightning Lines
-    for (let i = this.lightningLines.length - 1; i >= 0; i--) {
-      const item = this.lightningLines[i];
+    // 10. Pooled Lightning Lines
+    for (let i = 0; i < MAX_LIGHTNING_BOLTS; i++) {
+      const item = this.lightningPool[i];
+      if (!item.active) continue;
       item.life -= dt;
       if (item.life <= 0) {
-        this.group.remove(item.line);
-        item.line.geometry.dispose();
-        (item.line.material as THREE.Material).dispose();
-        this.lightningLines.splice(i, 1);
+        item.active = false;
+        item.line.visible = false;
       }
     }
 
@@ -2258,7 +2459,7 @@ export class VfxSystem {
       }
     }
 
-    // 12. Ground Cracks & Lava Fissures
+    // 12. Ground Cracks & Lava Fissures (frustum-culled)
     for (let i = 0; i < MAX_CRACKS; i++) {
       const c = this.groundCracks[i];
       if (!c.active) continue;
@@ -2268,26 +2469,29 @@ export class VfxSystem {
         c.active = false;
         c.mesh.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.copy(c.mesh.position);
+          this._cullSphere.radius = c.radius + 1.0;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            c.mesh.visible = false;
+            continue;
+          }
+          c.mesh.visible = true;
+        }
         c.uniforms.uTime.value = elapsed;
         c.uniforms.uProgress.value = t;
       }
     }
 
-    // 13. Tumbling Stone Debris with High-Water-Mark GPU Upload
-    let anyDebris = false;
-    let maxDebrisIdx = -1;
+    // 13. Tumbling Stone Debris with Dense Compaction & Direct Matrix Array Writes
+    let debCount = 0;
+    const dMatArr = this.debrisInst.instanceMatrix.array as Float32Array;
     for (let i = 0; i < MAX_DEBRIS; i++) {
       const d = this.debrisSlots[i];
       if (!d.active) continue;
-      anyDebris = true;
-      if (i > maxDebrisIdx) maxDebrisIdx = i;
       d.life -= dt;
       if (d.life <= 0) {
         d.active = false;
-        this.dummy.position.set(0, -999, 0);
-        this.dummy.scale.setScalar(0.0001);
-        this.dummy.updateMatrix();
-        this.debrisInst.setMatrixAt(i, this.dummy.matrix);
         continue;
       }
       d.vy -= 22 * dt;
@@ -2301,21 +2505,40 @@ export class VfxSystem {
         d.vz *= 0.6;
       }
       const frac = Math.min(1, d.life / (d.maxLife * 0.35));
-      this.dummy.position.set(d.x, d.y, d.z);
-      this.dummy.rotation.set(d.life * d.rx, d.life * d.ry, 0);
-      this.dummy.scale.setScalar(d.scale * frac);
-      this.dummy.updateMatrix();
-      this.debrisInst.setMatrixAt(i, this.dummy.matrix);
+      const sc = d.scale * frac;
+      const rx = d.life * d.rx;
+      const ry = d.life * d.ry;
+      const cx = Math.cos(rx);
+      const sx = Math.sin(rx);
+      const cy = Math.cos(ry);
+      const sy = Math.sin(ry);
+      const o = debCount * 16;
+      dMatArr[o] = cy * sc;
+      dMatArr[o + 1] = sx * sy * sc;
+      dMatArr[o + 2] = -cx * sy * sc;
+      dMatArr[o + 3] = 0;
+      dMatArr[o + 4] = 0;
+      dMatArr[o + 5] = cx * sc;
+      dMatArr[o + 6] = sx * sc;
+      dMatArr[o + 7] = 0;
+      dMatArr[o + 8] = sy * sc;
+      dMatArr[o + 9] = -sx * cy * sc;
+      dMatArr[o + 10] = cx * cy * sc;
+      dMatArr[o + 11] = 0;
+      dMatArr[o + 12] = d.x;
+      dMatArr[o + 13] = d.y;
+      dMatArr[o + 14] = d.z;
+      dMatArr[o + 15] = 1;
+      debCount++;
     }
-    const debCount = maxDebrisIdx >= 0 ? maxDebrisIdx + 1 : 0;
     this.debrisInst.count = debCount;
-    if (anyDebris) {
+    if (debCount > 0) {
       this.debrisInst.instanceMatrix.needsUpdate = true;
       this.debrisInst.instanceMatrix.clearUpdateRanges();
-      this.debrisInst.instanceMatrix.addUpdateRange(0, Math.max(1, debCount) * 16);
+      this.debrisInst.instanceMatrix.addUpdateRange(0, debCount * 16);
     }
 
-    // 14. Elemental Pillars
+    // 14. Elemental Pillars (frustum-culled)
     for (let i = 0; i < MAX_PILLARS; i++) {
       const p = this.pillars[i];
       if (!p.active) continue;
@@ -2325,6 +2548,15 @@ export class VfxSystem {
         p.active = false;
         p.group.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.set(p.group.position.x, p.group.position.y + p.height * 0.5, p.group.position.z);
+          this._cullSphere.radius = Math.max(p.radius, p.height * 0.55) + 2.0;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            p.group.visible = false;
+            continue;
+          }
+          p.group.visible = true;
+        }
         p.uniforms.uTime.value = elapsed;
         p.uniforms.uProgress.value = t;
         const hEase = Math.min(1, t * 5.2);
@@ -2334,7 +2566,7 @@ export class VfxSystem {
       }
     }
 
-    // 15. Vortex / Tornado / Galaxy Spirals
+    // 15. Vortex / Tornado / Galaxy Spirals (frustum-culled)
     for (let i = 0; i < MAX_VORTEX; i++) {
       const v = this.vortexes[i];
       if (!v.active) continue;
@@ -2344,6 +2576,15 @@ export class VfxSystem {
         v.active = false;
         v.group.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.set(v.group.position.x, v.group.position.y + v.height * 0.5, v.group.position.z);
+          this._cullSphere.radius = Math.max(v.radius, v.height * 0.6) + 2.0;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            v.group.visible = false;
+            continue;
+          }
+          v.group.visible = true;
+        }
         v.group.rotation.y += dt * 11;
         const grow = Math.min(1, t * 3.0);
         const fade = 1 - Math.max(0, (t - 0.65) / 0.35);
@@ -2354,7 +2595,7 @@ export class VfxSystem {
       }
     }
 
-    // 16. 3D Flying Sky Dragons & Phoenixes
+    // 16. 3D Flying Sky Dragons & Phoenixes (frustum-culled)
     for (let i = 0; i < MAX_DRAGONS; i++) {
       const d = this.skyDragons[i];
       if (!d.active) continue;
@@ -2369,6 +2610,15 @@ export class VfxSystem {
         const px = THREE.MathUtils.lerp(d.sx, d.tx, t);
         const py = THREE.MathUtils.lerp(d.sy, d.ty, t) + arcY;
         const pz = THREE.MathUtils.lerp(d.sz, d.tz, t);
+        if (frustum) {
+          this._cullSphere.center.set(px, py, pz);
+          this._cullSphere.radius = 7.5;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            d.group.visible = false;
+            continue;
+          }
+          d.group.visible = true;
+        }
         d.group.position.set(px, py, pz);
         d.group.lookAt(d.tx, d.ty, d.tz);
         for (let s = 0; s < d.segments.length; s++) {
@@ -2389,7 +2639,7 @@ export class VfxSystem {
       }
     }
 
-    // 17. Space Portals
+    // 17. Space Portals (frustum-culled)
     for (let i = 0; i < MAX_PORTALS; i++) {
       const p = this.spacePortals[i];
       if (!p.active) continue;
@@ -2399,6 +2649,15 @@ export class VfxSystem {
         p.active = false;
         p.group.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.copy(p.group.position);
+          this._cullSphere.radius = p.radius + 1.5;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            p.group.visible = false;
+            continue;
+          }
+          p.group.visible = true;
+        }
         p.group.rotation.z += dt * 4.2;
         const sc = t < 0.25 ? t / 0.25 : 1 - Math.max(0, (t - 0.7) / 0.3);
         p.group.scale.setScalar(Math.max(0.05, p.radius * sc));
@@ -2407,7 +2666,7 @@ export class VfxSystem {
       }
     }
 
-    // 18. Time-Freeze & Reverse-Gravity Domes
+    // 18. Time-Freeze & Reverse-Gravity Domes (frustum-culled)
     for (let i = 0; i < MAX_TIME_DOMES; i++) {
       const d = this.timeFreezeDomes[i];
       if (!d.active) continue;
@@ -2417,6 +2676,15 @@ export class VfxSystem {
         d.active = false;
         d.mesh.visible = false;
       } else {
+        if (frustum) {
+          this._cullSphere.center.copy(d.mesh.position);
+          this._cullSphere.radius = d.radius + 1.5;
+          if (!frustum.intersectsSphere(this._cullSphere)) {
+            d.mesh.visible = false;
+            continue;
+          }
+          d.mesh.visible = true;
+        }
         const expand = Math.min(1, t * 4.5);
         d.mesh.scale.setScalar(d.radius * expand);
         d.mesh.rotation.y += dt * 0.65;
@@ -2424,7 +2692,8 @@ export class VfxSystem {
       }
     }
 
-    // 19. Afterimage Ghosts
+    // 19. GPU-Instanced Afterimage Ghosts (2 draw calls instead of 32)
+    let ghCount = 0;
     for (let i = 0; i < MAX_AFTERIMAGES; i++) {
       const a = this.afterimages[i];
       if (!a.active) continue;
@@ -2432,9 +2701,38 @@ export class VfxSystem {
       const t = a.life / a.maxLife;
       if (t >= 1) {
         a.active = false;
-        a.group.visible = false;
-      } else {
-        a.mat.opacity = 0.48 * vfxScale * (1 - t);
+        continue;
+      }
+      if (frustum) {
+        this._cullSphere.center.set(a.x, a.y + 1.0, a.z);
+        this._cullSphere.radius = 2.0;
+        if (!frustum.intersectsSphere(this._cullSphere)) continue;
+      }
+      this.dummy.position.set(a.x, a.y, a.z);
+      this.dummy.rotation.set(0, a.yaw, 0);
+      this.dummy.scale.setScalar(1.0);
+      this.dummy.updateMatrix();
+      this.afterimageBodyInst.setMatrixAt(ghCount, this.dummy.matrix);
+      this.afterimageHeadInst.setMatrixAt(ghCount, this.dummy.matrix);
+      this.pColor.setHex(a.colorHex).multiplyScalar((1 - t) * vfxScale);
+      this.afterimageBodyInst.setColorAt(ghCount, this.pColor);
+      this.afterimageHeadInst.setColorAt(ghCount, this.pColor);
+      ghCount++;
+    }
+    this.afterimageBodyInst.count = ghCount;
+    this.afterimageHeadInst.count = ghCount;
+    if (ghCount > 0) {
+      const gm = ghCount * 16;
+      const gc = ghCount * 3;
+      for (const inst of [this.afterimageBodyInst, this.afterimageHeadInst]) {
+        inst.instanceMatrix.clearUpdateRanges();
+        inst.instanceMatrix.addUpdateRange(0, gm);
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) {
+          inst.instanceColor.clearUpdateRanges();
+          inst.instanceColor.addUpdateRange(0, gc);
+          inst.instanceColor.needsUpdate = true;
+        }
       }
     }
   }
@@ -2442,9 +2740,5 @@ export class VfxSystem {
   public dispose() {
     this.geosToDispose.forEach((g) => g.dispose());
     this.matsToDispose.forEach((m) => m.dispose());
-    this.lightningLines.forEach((l) => {
-      l.line.geometry.dispose();
-      (l.line.material as THREE.Material).dispose();
-    });
   }
 }

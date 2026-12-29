@@ -21,6 +21,10 @@ export interface CrowdUnit {
   attackCd: number;
   swingTimer: number;
   seed: number;
+  bodyHex: number;
+  headHex: number;
+  wingHex: number;
+  weaponHex: number;
 }
 
 export interface CrowdStepMetrics {
@@ -60,6 +64,7 @@ export class CrowdInstancer {
 
   private readonly dummy = new THREE.Object3D();
   private readonly colorTmp = new THREE.Color();
+  private readonly _cullSphere = new THREE.Sphere();
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
 
@@ -164,6 +169,9 @@ export class CrowdInstancer {
       const x = opts.centerX + Math.cos(ang) * dist;
       const z = opts.centerZ + Math.sin(ang) * dist;
       const y = this.terrain.getHeightAt(x, z);
+      const bodyHex = team === 'teamA' ? 0x0284c7 : 0xe11d48;
+      const headHex = team === 'teamA' ? 0x7dd3fc : 0xfda4af;
+      const weaponHex = team === 'teamA' ? 0x38bdf8 : 0xf97316;
       this.units.push({
         id: `crowd-h-${i}`,
         isBoss: false,
@@ -182,13 +190,17 @@ export class CrowdInstancer {
         attackCd: Math.random() * 0.6,
         swingTimer: 0,
         seed: i * 1.13,
+        bodyHex,
+        headHex,
+        wingHex: 0xffffff,
+        weaponHex,
       });
 
-      this.colorTmp.setHex(team === 'teamA' ? 0x0284c7 : 0xe11d48);
+      this.colorTmp.setHex(bodyHex);
       this.heroBodyInst.setColorAt(i, this.colorTmp);
-      this.colorTmp.setHex(team === 'teamA' ? 0x7dd3fc : 0xfda4af);
+      this.colorTmp.setHex(headHex);
       this.heroHeadInst.setColorAt(i, this.colorTmp);
-      this.colorTmp.setHex(team === 'teamA' ? 0x38bdf8 : 0xf97316);
+      this.colorTmp.setHex(weaponHex);
       this.heroWeaponInst.setColorAt(i, this.colorTmp);
     }
 
@@ -201,6 +213,9 @@ export class CrowdInstancer {
       const y = this.terrain.getHeightAt(x, z);
       // Giant Colossal Bosses ONLY (zero tiny bosses: ~14m..22m tall!)
       const sc = 4.2 + (i % 5) * 0.65;
+      const pal = bossPalettes[i % bossPalettes.length];
+      const wingHex = i % 2 === 0 ? 0xfacc15 : 0x38bdf8;
+      const weaponHex = i % 3 === 0 ? 0xf97316 : i % 3 === 1 ? 0xe11d48 : 0x22d3ee;
       this.units.push({
         id: `crowd-b-${i}`,
         isBoss: true,
@@ -219,16 +234,19 @@ export class CrowdInstancer {
         attackCd: Math.random() * 0.8,
         swingTimer: 0,
         seed: i * 1.71,
+        bodyHex: pal,
+        headHex: pal,
+        wingHex,
+        weaponHex,
       });
 
-      const pal = bossPalettes[i % bossPalettes.length];
       this.colorTmp.setHex(pal);
       this.bossTorsoInst.setColorAt(i, this.colorTmp);
       this.colorTmp.setHex(pal).multiplyScalar(1.2);
       this.bossHeadInst.setColorAt(i, this.colorTmp);
-      this.colorTmp.setHex(i % 2 === 0 ? 0xfacc15 : 0x38bdf8);
+      this.colorTmp.setHex(wingHex);
       this.bossWingHornInst.setColorAt(i, this.colorTmp);
-      this.colorTmp.setHex(i % 3 === 0 ? 0xf97316 : i % 3 === 1 ? 0xe11d48 : 0x22d3ee);
+      this.colorTmp.setHex(weaponHex);
       this.bossWeaponInst.setColorAt(i, this.colorTmp);
     }
 
@@ -289,7 +307,15 @@ export class CrowdInstancer {
     return affected;
   }
 
-  public step(dt: number, elapsed: number, centerX: number, centerZ: number): CrowdStepMetrics {
+  public step(
+    dt: number,
+    elapsed: number,
+    centerX: number,
+    centerZ: number,
+    frustum?: THREE.Frustum,
+    camX?: number,
+    camZ?: number,
+  ): CrowdStepMetrics {
     if (this.units.length === 0) {
       return { activeHeroes: 0, activeBosses: 0, collisionPairs: 0 };
     }
@@ -304,6 +330,7 @@ export class CrowdInstancer {
     let collisionPairs = 0;
     let hIdx = 0;
     let bIdx = 0;
+    const hasCam = typeof camX === 'number' && typeof camZ === 'number';
 
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
@@ -373,8 +400,20 @@ export class CrowdInstancer {
       u.vx *= 0.9;
       u.vz *= 0.9;
 
+      let inView = true;
+      if (frustum) {
+        this._cullSphere.center.set(u.x, u.y + (u.isBoss ? u.scale * 1.4 : 1.0), u.z);
+        this._cullSphere.radius = u.isBoss ? u.scale * 2.4 + 4.0 : 3.5;
+        inView = frustum.intersectsSphere(this._cullSphere);
+      }
+      const farOff =
+        !inView && hasCam && (u.x - camX!) * (u.x - camX!) + (u.z - camZ!) * (u.z - camZ!) > 140 * 140;
+
       const isAerialUnit = !u.isBoss && i % 6 === 0;
-      if ((i & 1) === this.frameParity || isAerialUnit || u.vy !== 0) {
+      const sampleTerrain = farOff
+        ? (i & 3) === ((this.frameParity + (i & 1)) & 3)
+        : (i & 1) === this.frameParity || isAerialUnit || u.vy !== 0;
+      if (sampleTerrain) {
         const groundY = this.terrain.getHeightAt(u.x, u.z);
         if (isAerialUnit) {
           u.y = groundY + 5.4 + Math.sin(elapsed * 2.4 + u.seed) * 3.8;
@@ -390,6 +429,9 @@ export class CrowdInstancer {
         }
       }
 
+      // Skip matrix/color compaction & GPU upload for off-camera units
+      if (!inView) continue;
+
       const bob = isAerialUnit ? 0 : Math.abs(Math.sin(elapsed * 8.5 + u.seed)) * (u.isBoss ? 0.35 : 0.14);
       const spinYaw = u.swingTimer > 0 && !u.isBoss ? u.yaw + (1 - u.swingTimer / 0.28) * Math.PI * 2 : u.yaw;
       const pitchLean = isAerialUnit ? 0.34 : 0;
@@ -402,35 +444,74 @@ export class CrowdInstancer {
       if (u.isBoss) {
         this.bossTorsoInst.setMatrixAt(bIdx, this.dummy.matrix);
         this.bossHeadInst.setMatrixAt(bIdx, this.dummy.matrix);
+        this.colorTmp.setHex(u.bodyHex);
+        this.bossTorsoInst.setColorAt(bIdx, this.colorTmp);
+        this.colorTmp.multiplyScalar(1.2);
+        this.bossHeadInst.setColorAt(bIdx, this.colorTmp);
         if (u.swingTimer > 0) {
           this.dummy.rotation.set(Math.sin((u.swingTimer / 0.28) * Math.PI) * 0.45, spinYaw, 0);
           this.dummy.updateMatrix();
         }
         this.bossWingHornInst.setMatrixAt(bIdx, this.dummy.matrix);
         this.bossWeaponInst.setMatrixAt(bIdx, this.dummy.matrix);
+        this.colorTmp.setHex(u.wingHex);
+        this.bossWingHornInst.setColorAt(bIdx, this.colorTmp);
+        this.colorTmp.setHex(u.weaponHex);
+        this.bossWeaponInst.setColorAt(bIdx, this.colorTmp);
         bIdx++;
       } else {
         this.heroBodyInst.setMatrixAt(hIdx, this.dummy.matrix);
         this.heroHeadInst.setMatrixAt(hIdx, this.dummy.matrix);
+        this.colorTmp.setHex(u.bodyHex);
+        this.heroBodyInst.setColorAt(hIdx, this.colorTmp);
+        this.colorTmp.setHex(u.headHex);
+        this.heroHeadInst.setColorAt(hIdx, this.colorTmp);
         if (u.swingTimer > 0) {
           this.dummy.rotation.set(Math.sin((u.swingTimer / 0.28) * Math.PI) * 0.9, spinYaw, bankRoll);
           this.dummy.updateMatrix();
         }
         this.heroWeaponInst.setMatrixAt(hIdx, this.dummy.matrix);
+        this.colorTmp.setHex(u.weaponHex);
+        this.heroWeaponInst.setColorAt(hIdx, this.colorTmp);
         hIdx++;
       }
     }
 
+    this.heroBodyInst.count = hIdx;
+    this.heroHeadInst.count = hIdx;
+    this.heroWeaponInst.count = hIdx;
+    this.bossTorsoInst.count = bIdx;
+    this.bossHeadInst.count = bIdx;
+    this.bossWingHornInst.count = bIdx;
+    this.bossWeaponInst.count = bIdx;
+
     if (hIdx > 0) {
-      this.heroBodyInst.instanceMatrix.needsUpdate = true;
-      this.heroHeadInst.instanceMatrix.needsUpdate = true;
-      this.heroWeaponInst.instanceMatrix.needsUpdate = true;
+      const hm = hIdx * 16;
+      const hc = hIdx * 3;
+      for (const inst of [this.heroBodyInst, this.heroHeadInst, this.heroWeaponInst]) {
+        inst.instanceMatrix.clearUpdateRanges();
+        inst.instanceMatrix.addUpdateRange(0, hm);
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) {
+          inst.instanceColor.clearUpdateRanges();
+          inst.instanceColor.addUpdateRange(0, hc);
+          inst.instanceColor.needsUpdate = true;
+        }
+      }
     }
     if (bIdx > 0) {
-      this.bossTorsoInst.instanceMatrix.needsUpdate = true;
-      this.bossHeadInst.instanceMatrix.needsUpdate = true;
-      this.bossWingHornInst.instanceMatrix.needsUpdate = true;
-      this.bossWeaponInst.instanceMatrix.needsUpdate = true;
+      const bm = bIdx * 16;
+      const bc = bIdx * 3;
+      for (const inst of [this.bossTorsoInst, this.bossHeadInst, this.bossWingHornInst, this.bossWeaponInst]) {
+        inst.instanceMatrix.clearUpdateRanges();
+        inst.instanceMatrix.addUpdateRange(0, bm);
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) {
+          inst.instanceColor.clearUpdateRanges();
+          inst.instanceColor.addUpdateRange(0, bc);
+          inst.instanceColor.needsUpdate = true;
+        }
+      }
     }
 
     return {

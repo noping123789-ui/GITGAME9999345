@@ -1,6 +1,6 @@
 import { CameraAnglePreset, SkillGroupKey } from '../types/game';
 import { CHARACTER_BY_ID, CHARACTER_DATABASE, CharacterClass, CharacterDefinition } from './CharacterDatabase';
-import { ensureSkillCatalog220 } from './SkillCatalog220';
+import { ETERU_39_SIGNATURE_SLOTS, ensureSkillCatalog220 } from './SkillCatalog220';
 import {
   LegacySkillAnimType,
   LegacySkillCategory,
@@ -41,6 +41,14 @@ export interface SkillArchetype {
   animType?: SkillAnimType;
   cameraHint?: CameraAnglePreset | 'none';
   supernaturalKey?: string;
+  eteruAttackId?: string;
+  eteruKind?: 'attack' | 'block' | 'part' | 'reaction' | 'mini' | 'preset';
+  eteruRefId?: string;
+  eteruBlockId?: string;
+  eteruPartKey?: string;
+  eteruReactionKey?: string;
+  eteruPresetId?: number;
+  eteruMiniId?: string;
   definition: SkillDefinition;
 }
 
@@ -58,6 +66,7 @@ export const TOTAL_SKILLS_COUNT = CHARACTER_DATABASE.length * SKILLS_PER_CHARACT
 
 // Preserves original quickbar slots 1..60 while exposing 9-stage Ultimates and 220+ skills
 export const SKILL_GROUPS: Array<{ key: SkillGroupKey; label: string; slots: number[] }> = [
+  { key: 'eteru39', label: '39 Đòn Eteru Mới', slots: ETERU_39_SIGNATURE_SLOTS },
   { key: 'core', label: 'Đơn & Cận Chiến (1–30)', slots: [2, 8, 14, 18, 25, 30] },
   { key: 'elemental', label: 'Nguyên Tố AOE (31–70)', slots: [31, 32, 33, 34, 35, 36] },
   { key: 'spacetime', label: 'Thân Pháp & Khống Chế', slots: [136, 142, 201, 202, 119, 125] },
@@ -89,11 +98,23 @@ export const SKILL_ARCHETYPES_ALL: SkillArchetype[] = CATALOG_220.map((def) => (
   animType: def.animType,
   cameraHint: def.camera.cameraHint,
   supernaturalKey: def.vfx.pattern,
+  eteruAttackId: def.eteruAttackId,
+  eteruKind: def.eteruKind,
+  eteruRefId: def.eteruRefId,
+  eteruBlockId: def.eteruBlockId,
+  eteruPartKey: def.eteruPartKey,
+  eteruReactionKey: def.eteruReactionKey,
+  eteruPresetId: def.eteruPresetId,
+  eteruMiniId: def.eteruMiniId,
   definition: def,
 }));
 
 export const SKILL_ARCHETYPES_30 = SKILL_ARCHETYPES_ALL.slice(0, 30);
 export const SKILL_ARCHETYPES_60 = SKILL_ARCHETYPES_ALL.slice(0, 60);
+
+const ARCHETYPE_BY_SKILL_ID = new Map<string, SkillArchetype>(
+  SKILL_ARCHETYPES_ALL.map((arch) => [arch.skillId, arch]),
+);
 
 const CLASS_SKILL_PREFIX: Record<CharacterClass, string> = {
   'THIÊN KIẾM': 'Cửu Thiên Kiếm',
@@ -115,51 +136,73 @@ const CLASS_SKILL_PREFIX: Record<CharacterClass, string> = {
 
 const SKILL_CACHE = new Map<string, SkillConfig[]>();
 
+function toSkillArchetype(def: SkillDefinition): SkillArchetype {
+  const existing = ARCHETYPE_BY_SKILL_ID.get(def.skillId);
+  if (existing) return existing;
+  const arch: SkillArchetype = {
+    slot: def.slot,
+    skillId: def.skillId,
+    archetypeName: def.name,
+    category9: def.category9,
+    element: def.element,
+    rarity: def.rarity,
+    group: def.group,
+    category: def.legacyCategory,
+    castRange: def.combat.castRange,
+    hitboxRadius: def.combat.hitboxRadius,
+    damageMultiplier: def.combat.damageMultiplier,
+    cooldown: def.combat.cooldown,
+    mpCost: def.combat.mpCost,
+    castTime: def.combat.castTime,
+    knockback: def.combat.knockback,
+    effect: def.combat.effect,
+    vfxType: def.vfxType,
+    projectileSpeed: def.combat.projectileSpeed,
+    isMultiHit: def.combat.isMultiHit,
+    animType: def.animType,
+    cameraHint: def.camera.cameraHint,
+    supernaturalKey: def.vfx.pattern,
+    eteruAttackId: def.eteruAttackId,
+    eteruKind: def.eteruKind,
+    eteruRefId: def.eteruRefId,
+    eteruBlockId: def.eteruBlockId,
+    eteruPartKey: def.eteruPartKey,
+    eteruReactionKey: def.eteruReactionKey,
+    eteruPresetId: def.eteruPresetId,
+    eteruMiniId: def.eteruMiniId,
+    definition: def,
+  };
+  ARCHETYPE_BY_SKILL_ID.set(def.skillId, arch);
+  return arch;
+}
+
 function buildSkillsForCharacter(char: CharacterDefinition): SkillConfig[] {
   const classPrefix = CLASS_SKILL_PREFIX[char.charClass];
   const colorNum = parseInt(char.auraColor.replace('#', ''), 16) || 0x38bdf8;
+  const dmgScale = 0.96 + (char.index % 7) * 0.024;
 
-  // Support infinite expansion if more skills are registered at runtime
+  // Support infinite expansion if more skills are registered at runtime while keeping lightweight prototype sharing
   const currentDefs = SkillRegistry.getAll();
-  return currentDefs.map((def) => {
+  const list = new Array<SkillConfig>(currentDefs.length);
+  for (let i = 0; i < currentDefs.length; i++) {
+    const def = currentDefs[i];
+    const arch = toSkillArchetype(def);
     const useHeroTint = def.slot <= 30 || def.category9 === 'single_target';
-    const baseDmg = def.combat.damageMultiplier * (0.96 + (char.index % 7) * 0.024);
-
-    return {
-      slot: def.slot,
-      skillId: def.skillId,
-      archetypeName: def.name,
-      category9: def.category9,
-      element: def.element,
-      rarity: def.rarity,
-      group: def.group,
-      category: def.legacyCategory,
-      castRange: def.combat.castRange,
-      hitboxRadius: def.combat.hitboxRadius,
-      damageMultiplier: Number(baseDmg.toFixed(2)),
-      cooldown: def.combat.cooldown,
-      mpCost: def.combat.mpCost,
-      castTime: def.combat.castTime,
-      knockback: def.combat.knockback,
-      effect: def.combat.effect,
-      vfxType: def.vfxType,
-      projectileSpeed: def.combat.projectileSpeed,
-      isMultiHit: def.combat.isMultiHit,
-      animType: def.animType,
-      cameraHint: def.camera.cameraHint,
-      supernaturalKey: def.vfx.pattern,
-      definition: def,
-      id: `${char.id}-sk-${String(def.slot).padStart(3, '0')}`,
-      characterId: char.id,
-      name:
-        def.slot === 1
-          ? `${classPrefix} Trảm`
-          : def.category9 === 'ultimate'
-            ? `${def.name} · ${classPrefix}`
-            : `${classPrefix} · ${def.name}`,
-      colorHex: useHeroTint ? colorNum : def.vfx.edgeColorHex,
-    };
-  });
+    const baseDmg = def.combat.damageMultiplier * dmgScale;
+    const cfg = Object.create(arch) as SkillConfig;
+    cfg.id = `${char.id}-sk-${String(def.slot).padStart(3, '0')}`;
+    cfg.characterId = char.id;
+    cfg.name =
+      def.slot === 1
+        ? `${classPrefix} Trảm`
+        : def.category9 === 'ultimate'
+          ? `${def.name} · ${classPrefix}`
+          : `${classPrefix} · ${def.name}`;
+    cfg.damageMultiplier = Number(baseDmg.toFixed(2));
+    cfg.colorHex = useHeroTint ? colorNum : def.vfx.edgeColorHex;
+    list[i] = cfg;
+  }
+  return list;
 }
 
 export function getCharacterSkills(characterId: string): SkillConfig[] {

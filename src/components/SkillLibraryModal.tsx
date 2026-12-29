@@ -19,7 +19,16 @@ import {
   SkillRegistry,
 } from '../engine/SkillCore';
 import { getCharacterSkills, SKILL_GROUPS, SkillConfig } from '../engine/SkillDatabase';
+import {
+  ETERU_FULL_CONNECTED_COUNTS,
+  getAllEteruReactions,
+  getEteruVfxMode,
+  resolveSkillEteruBinding,
+  setEteruVfxMode,
+  type EteruVfxMode,
+} from '../engine/EteruWarehouse';
 import { SkillGroupKey } from '../types/game';
+import { EteruSpawnPayload, EteruVfxWarehouseModal } from './EteruVfxWarehouseModal';
 
 interface SkillLibraryModalProps {
   open: boolean;
@@ -30,6 +39,7 @@ interface SkillLibraryModalProps {
   onCastSkill: (slot: number) => void;
   onUpgradeSkill: (skillId: string) => void;
   onEquipQuickSlot: (groupKey: SkillGroupKey, quickIndex: number, skillSlot: number) => void;
+  onSpawnEteruEffect?: (payload: EteruSpawnPayload) => void;
 }
 
 const RARITY_LABEL: Record<SkillRarity, { label: string; cls: string }> = {
@@ -51,20 +61,27 @@ export function SkillLibraryModal({
   onCastSkill,
   onUpgradeSkill,
   onEquipQuickSlot,
+  onSpawnEteruEffect,
 }: SkillLibraryModalProps) {
   const [query, setQuery] = useState('');
   const [catFilter, setCatFilter] = useState<SkillCategory9 | 'all'>('all');
   const [elemFilter, setElemFilter] = useState<SkillElement | 'all'>('all');
   const [rarityFilter, setRarityFilter] = useState<SkillRarity | 'all'>('all');
   const [onlyRanged, setOnlyRanged] = useState(false);
+  const [eteruKindFilter, setEteruKindFilter] = useState<'all' | 'attack' | 'block' | 'part' | 'reaction' | 'mini' | 'preset'>('all');
   const [page, setPage] = useState(0);
-  const [selectedSlot, setSelectedSlot] = useState<number>(151);
+  const [selectedSlot, setSelectedSlot] = useState<number>(1021);
   const [bindGroup, setBindGroup] = useState<SkillGroupKey>(activeSkillGroup);
   const [, setUpgradeBump] = useState(0);
+  const [warehouseOpen, setWarehouseOpen] = useState(false);
+  const [vfxMode, setVfxMode] = useState<EteruVfxMode>(() => getEteruVfxMode());
 
   useEffect(() => {
-    if (open) setBindGroup(activeSkillGroup);
-  }, [open, activeSkillGroup]);
+    if (open) {
+      setBindGroup(activeSkillGroup);
+      setVfxMode(getEteruVfxMode());
+    }
+  }, [open, activeSkillGroup, warehouseOpen]);
 
   const allSkills = useMemo(
     () => getCharacterSkills(activeCharacterId),
@@ -73,6 +90,41 @@ export function SkillLibraryModal({
 
   const catCounts = useMemo(() => SkillRegistry.getCountsByCategory(), []);
 
+  const eteruCounts = useMemo(() => {
+    let attack = 0;
+    let block = 0;
+    let part = 0;
+    let reaction = 0;
+    let mini = 0;
+    let preset = 0;
+    let ranged = 0;
+    for (let i = 0; i < allSkills.length; i++) {
+      const sk = allSkills[i];
+      if (sk.slot > 220 || sk.projectileSpeed > 0 || sk.castRange >= 12) ranged++;
+      switch (sk.eteruKind) {
+        case 'attack':
+          attack++;
+          break;
+        case 'block':
+          block++;
+          break;
+        case 'part':
+          part++;
+          break;
+        case 'reaction':
+          reaction++;
+          break;
+        case 'mini':
+          mini++;
+          break;
+        case 'preset':
+          preset++;
+          break;
+      }
+    }
+    return { attack, block, part, reaction, mini, preset, ranged };
+  }, [allSkills]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allSkills.filter((sk) => {
@@ -80,6 +132,7 @@ export function SkillLibraryModal({
       if (elemFilter !== 'all' && sk.element !== elemFilter) return false;
       if (rarityFilter !== 'all' && sk.rarity !== rarityFilter) return false;
       if (onlyRanged && !(sk.slot > 220 || sk.projectileSpeed > 0 || sk.castRange >= 12)) return false;
+      if (eteruKindFilter !== 'all' && sk.eteruKind !== eteruKindFilter) return false;
       if (!q) return true;
       return (
         sk.name.toLowerCase().includes(q) ||
@@ -89,11 +142,11 @@ export function SkillLibraryModal({
         String(sk.slot) === q
       );
     });
-  }, [allSkills, catFilter, elemFilter, rarityFilter, onlyRanged, query]);
+  }, [allSkills, catFilter, elemFilter, rarityFilter, onlyRanged, eteruKindFilter, query]);
 
   useEffect(() => {
     setPage(0);
-  }, [catFilter, elemFilter, rarityFilter, onlyRanged, query]);
+  }, [catFilter, elemFilter, rarityFilter, onlyRanged, eteruKindFilter, query]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -128,14 +181,57 @@ export function SkillLibraryModal({
             <Sparkles className="w-5 h-5 text-amber-300" />
             <div>
               <h2 className="font-display text-sm sm:text-base font-bold text-[#f3d58a]">
-                Thư Viện {allSkills.length} Tuyệt Kỹ AAA · Cinematic VFX Engine
+                Thư Viện {allSkills.length.toLocaleString('vi-VN')} Tuyệt Kỹ AAA · Cinematic VFX Engine
               </h2>
               <p className="text-[11px] text-slate-400">
-                9 Hệ Phái Chiến Đấu · 12 Nguyên Tố · Shader GLSL Đa Tầng · 30 Tuyệt Kỹ Tối Thượng 9 Giai Đoạn
+                1.020 Gốc · {eteruCounts.attack} Đòn · {eteruCounts.block} Khối · {eteruCounts.part} Phần Khối · {eteruCounts.reaction} Phản Ứng · {eteruCounts.mini} Minis · {eteruCounts.preset.toLocaleString('vi-VN')} Hiệu Ứng Eteru
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Compact 3-mode VFX selector */}
+            <div
+              className="flex items-center rounded-lg border border-amber-400/35 bg-black/45 p-0.5 text-[10px] font-semibold"
+              role="group"
+              aria-label="Chế độ hiệu ứng kỹ năng"
+            >
+              {(
+                [
+                  { id: 'eteru_replace', label: 'Eteru Thay Thế' },
+                  { id: 'eteru_hybrid', label: 'Kết Hợp' },
+                  { id: 'classic', label: 'Cổ Điển' },
+                ] as const
+              ).map((opt) => {
+                const active = vfxMode === opt.id;
+                const activeCls =
+                  opt.id === 'eteru_replace'
+                    ? 'border border-amber-400/60 bg-amber-500/25 text-amber-100'
+                    : opt.id === 'eteru_hybrid'
+                      ? 'border border-cyan-400/60 bg-cyan-500/25 text-cyan-100'
+                      : 'border border-slate-400/50 bg-slate-500/30 text-white';
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => {
+                      setVfxMode(opt.id);
+                      setEteruVfxMode(opt.id);
+                    }}
+                    className={`rounded-md px-2 py-1 transition ${
+                      active ? activeCls : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              onClick={() => setWarehouseOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500/25 to-indigo-500/25 hover:from-cyan-500/40 hover:to-indigo-500/40 border border-cyan-400/60 text-xs font-bold text-cyan-100 inline-flex items-center gap-1.5 transition"
+            >
+              <Layers className="w-3.5 h-3.5 text-cyan-300" />
+              Kho VFX Eteru (5.064·561·59·200·39·7)
+            </button>
             <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 font-mono-tabular text-xs font-bold text-amber-200">
               {playerGold} Vàng
             </span>
@@ -215,6 +311,28 @@ export function SkillLibraryModal({
                     {CATEGORY9_META[cat].shortLabel} ({catCounts[cat] || 0})
                   </button>
                 ))}
+                {(
+                  [
+                    { id: 'attack', label: `Đòn Eteru (${eteruCounts.attack})` },
+                    { id: 'block', label: `Khối (${eteruCounts.block})` },
+                    { id: 'part', label: `Phần Khối (${eteruCounts.part})` },
+                    { id: 'reaction', label: `Phản Ứng (${eteruCounts.reaction})` },
+                    { id: 'mini', label: `Minis (${eteruCounts.mini})` },
+                    { id: 'preset', label: `Hiệu Ứng (${eteruCounts.preset.toLocaleString('vi-VN')})` },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    onClick={() => setEteruKindFilter((cur) => (cur === chip.id ? 'all' : chip.id))}
+                    className={`px-2 py-1 rounded text-[11px] font-bold border transition-colors ${
+                      eteruKindFilter === chip.id
+                        ? 'bg-amber-400 text-slate-950 border-amber-200'
+                        : 'bg-amber-500/10 text-amber-200 border-amber-400/50 hover:bg-amber-500/20'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
                 <button
                   onClick={() => setOnlyRanged((v) => !v)}
                   className={`px-2 py-1 rounded text-[11px] font-bold border transition-colors ${
@@ -223,7 +341,7 @@ export function SkillLibraryModal({
                       : 'bg-white/5 text-emerald-300 border-emerald-400/40 hover:bg-white/10'
                   }`}
                 >
-                  Chưởng Tầm Xa 10–22m ({allSkills.filter((s) => s.slot > 220 || s.projectileSpeed > 0 || s.castRange >= 12).length})
+                  Chưởng Tầm Xa 10–22m ({eteruCounts.ranged.toLocaleString('vi-VN')})
                 </button>
               </div>
             </div>
@@ -474,9 +592,90 @@ export function SkillLibraryModal({
                 ))}
               </div>
             </div>
+
+            {/* Eteru-ThreeJS-VFX Full Binding Info */}
+            {(() => {
+              const binding = resolveSkillEteruBinding(
+                inspected.skillId,
+                inspected.element,
+                def.vfx.pattern,
+                def,
+              );
+              const reactionMeta = getAllEteruReactions().find((r) => r.key === binding.reactionKey);
+              return (
+                <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-cyan-200 inline-flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-cyan-300" />
+                      Liên kết Kho Eteru-ThreeJS-VFX
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                        {vfxMode === 'eteru_replace'
+                          ? 'Đang thay thế cũ'
+                          : vfxMode === 'eteru_hybrid'
+                            ? 'Kết hợp cũ + mới'
+                            : 'Đang tắt (Cổ Điển)'}
+                      </span>
+                    </span>
+                    <button
+                      onClick={() => setWarehouseOpen(true)}
+                      className="text-[10px] font-semibold text-cyan-300 hover:text-white underline"
+                    >
+                      Đổi hiệu ứng
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <VfxPhaseRow
+                      label={`Hiệu ứng (${ETERU_FULL_CONNECTED_COUNTS.presets.toLocaleString('vi-VN')})`}
+                      value={binding.presetId ? `#${binding.presetId} · ${binding.presetLabel ?? 'Eteru'}` : 'Tự chọn theo hệ'}
+                    />
+                    <VfxPhaseRow
+                      label={`Khối (${ETERU_FULL_CONNECTED_COUNTS.blocks})`}
+                      value={binding.blockId}
+                    />
+                    <VfxPhaseRow
+                      label={`Phần khối (${ETERU_FULL_CONNECTED_COUNTS.parts})`}
+                      value={binding.partKey ? `${binding.partKey}` : 'Toàn khối'}
+                    />
+                    <VfxPhaseRow
+                      label={`Mini (${ETERU_FULL_CONNECTED_COUNTS.minis})`}
+                      value={binding.miniLabel ?? binding.miniId ?? 'Tự động'}
+                    />
+                    <VfxPhaseRow
+                      label={`Đòn đánh (${ETERU_FULL_CONNECTED_COUNTS.attacks})`}
+                      value={binding.attackId}
+                    />
+                    <VfxPhaseRow
+                      label={`Phản ứng (${ETERU_FULL_CONNECTED_COUNTS.reactions})`}
+                      value={reactionMeta ? reactionMeta.titleVi : 'Mặc định'}
+                    />
+                  </div>
+                  <p className="text-[10px] text-cyan-200/80">
+                    Đã kết nối đầy đủ {ETERU_FULL_CONNECTED_COUNTS.presets.toLocaleString('vi-VN')} hiệu ứng ·{' '}
+                    {ETERU_FULL_CONNECTED_COUNTS.blocks} khối · {ETERU_FULL_CONNECTED_COUNTS.parts} phần khối ·{' '}
+                    {ETERU_FULL_CONNECTED_COUNTS.minis} mini · {ETERU_FULL_CONNECTED_COUNTS.attacks} đòn đánh ·{' '}
+                    {ETERU_FULL_CONNECTED_COUNTS.reactions} phản ứng.
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>
+
+      <EteruVfxWarehouseModal
+        open={warehouseOpen}
+        onClose={() => setWarehouseOpen(false)}
+        selectedSkillId={inspected.skillId}
+        selectedSkillName={inspected.name}
+        defaultElement={inspected.element}
+        allSkillsForBatch={allSkills.map((sk) => ({
+          skillId: sk.skillId,
+          element: sk.element,
+          pattern: sk.definition.vfx.pattern,
+        }))}
+        onSpawnInArena={onSpawnEteruEffect}
+        onBoundChange={() => setUpgradeBump((n) => n + 1)}
+      />
     </div>
   );
 }

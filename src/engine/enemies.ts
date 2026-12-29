@@ -25,6 +25,9 @@ export interface EnemyEntity {
   wings?: [THREE.Object3D, THREE.Object3D];
   weaponPivot?: THREE.Object3D;
   coreMat: THREE.MeshStandardMaterial;
+  flashCoreMat?: THREE.MeshStandardMaterial;
+  coreMeshes?: THREE.Mesh[];
+  isFlashing?: boolean;
   hp: number;
   maxHp: number;
   attackDamage: number;
@@ -113,11 +116,14 @@ export class EnemyManager {
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly tmpVec = new THREE.Vector3();
   private readonly bossKnockdownImmunity = new WeakMap<EnemyEntity, number>();
+  private readonly _geoCache = new Map<string, THREE.BufferGeometry>();
+  private readonly _matCache = new Map<string, THREE.MeshStandardMaterial>();
 
   constructor(
     private readonly terrain: TerrainSystem,
     private readonly textures: ProceduralTextureSet,
     private readonly vfx: VfxSystem,
+    skipInitialBosses = false,
   ) {
     this.group.name = 'EnemyAndBossGroup';
     this.shadowMat = new THREE.MeshBasicMaterial({
@@ -128,7 +134,7 @@ export class EnemyManager {
     });
     this.matsToDispose.push(this.shadowMat);
 
-    this.spawnWorldPopulation();
+    this.spawnWorldPopulation(skipInitialBosses);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -149,7 +155,7 @@ export class EnemyManager {
     parent.add(mesh);
   }
 
-  private spawnWorldPopulation() {
+  private spawnWorldPopulation(skipInitialBosses = false) {
     // 1. Dire Wolves patrolling Citadel Woods, Crystal Bridge & East/West approaches
     const wolfSpawns: [number, number][] = [
       [-65, 88],
@@ -185,15 +191,16 @@ export class EnemyManager {
     ];
     wraithSpawns.forEach(([x, z], idx) => this.createWraith(`wraith-${idx}`, x, z));
 
-    // 4. Strictly 2 Giant Bosses with 180-second (3-minute) interval:
-    // Boss #1 anchors Obsidian Boss Coliseum (matching gitgameproo-888-pk) and roams continent-wide;
-    // Boss #2 descends strictly 180s later near Crystal Bridge!
+    // 4. Spawn 2 Giant Bosses immediately right at match start (unless startup scenario spawns them directly)
     this.boss2ScheduledId = 'boss-012';
-    this.boss2SpawnDelaySec = 180;
-    this.boss2CountdownSec = 180;
-    this.boss2Spawned = false;
+    this.boss2SpawnDelaySec = 0;
+    this.boss2CountdownSec = 0;
+    this.boss2Spawned = true;
     this.matchElapsedSec = 0;
-    this.spawnLegendaryBoss('boss-001', ARENA_CENTER.x, ARENA_CENTER.y, false);
+    if (!skipInitialBosses) {
+      this.spawnLegendaryBoss('boss-001', ARENA_CENTER.x - 18, ARENA_CENTER.y, false);
+      this.spawnLegendaryBoss('boss-012', ARENA_CENTER.x + 22, ARENA_CENTER.y - 24, false);
+    }
   }
 
   public getBossScheduleState() {
@@ -234,8 +241,10 @@ export class EnemyManager {
     this.vfx.spawnShockwave(x, y, z, parseInt(bossDef.coreColor.replace('#', ''), 16) || 0xf59e0b, 1.5, 18, 0.85);
     this.vfx.spawnBurst(x, y + 3.0, z, parseInt(bossDef.coreColor.replace('#', ''), 16) || 0xf59e0b, 38, 12, 1.6);
 
+    const baseId = `active-${bossDef.id}`;
+    const idTaken = this.enemies.some((e) => e.id === baseId);
     const entity: EnemyEntity = {
-      id: `active-${bossDef.id}`,
+      id: idTaken ? `${baseId}-${Math.floor(Math.random() * 100000)}` : baseId,
       kind: 'boss',
       name: `${bossDef.name} — ${bossDef.title}`,
       root: bossRig.root,
@@ -313,19 +322,38 @@ export class EnemyManager {
     return this.enemies.find((e) => e.kind === 'boss') || null;
   }
 
+  private getSharedGeo<T extends THREE.BufferGeometry>(key: string, create: () => T): T {
+    const existing = this._geoCache.get(key);
+    if (existing) return existing as T;
+    const g = create();
+    g.userData.shared = true;
+    this._geoCache.set(key, g);
+    this.geosToDispose.push(g);
+    return g;
+  }
+
+  private getSharedMat<T extends THREE.MeshStandardMaterial>(key: string, create: () => T): T {
+    const existing = this._matCache.get(key);
+    if (existing) return existing as T;
+    const m = create();
+    this._matCache.set(key, m);
+    this.matsToDispose.push(m);
+    return m;
+  }
+
   private createWolf(id: string, x: number, z: number) {
     const root = new THREE.Group();
     const bodyGroup = new THREE.Group();
     root.add(bodyGroup);
     this.addContactShadow(root, 1.8);
 
-    const furMat = this.trackMat(
+    const furMat = this.getSharedMat('wolf:fur', () =>
       new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.85, metalness: 0.05 }),
     );
-    const bellyMat = this.trackMat(
+    const bellyMat = this.getSharedMat('wolf:belly', () =>
       new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9, metalness: 0.02 }),
     );
-    const coreMat = this.trackMat(
+    const coreMat = this.getSharedMat('wolf:core', () =>
       new THREE.MeshStandardMaterial({
         color: 0xfef08a,
         emissive: 0xf59e0b,
@@ -333,49 +361,63 @@ export class EnemyManager {
         roughness: 0.25,
       }),
     );
+    const flashCoreMat = this.getSharedMat('wolf:coreFlash', () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 5.2,
+        roughness: 0.16,
+      }),
+    );
 
-    const torsoGeo = this.trackGeo(new THREE.CapsuleGeometry(0.32, 0.92, 6, 12));
-    torsoGeo.rotateX(Math.PI / 2);
+    const torsoGeo = this.getSharedGeo('wolf:torso', () => {
+      const g = new THREE.CapsuleGeometry(0.32, 0.92, 6, 12);
+      g.rotateX(Math.PI / 2);
+      return g;
+    });
     const torso = new THREE.Mesh(torsoGeo, furMat);
     torso.position.y = 0.68;
     bodyGroup.add(torso);
 
-    const mane = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.42, 10, 8)), bellyMat);
+    const mane = new THREE.Mesh(this.getSharedGeo('wolf:mane', () => new THREE.SphereGeometry(0.42, 10, 8)), bellyMat);
     mane.scale.set(0.95, 0.88, 1.15);
     mane.position.set(0, 0.76, 0.45);
     bodyGroup.add(mane);
 
-    const head = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.28, 10, 8)), furMat);
+    const head = new THREE.Mesh(this.getSharedGeo('wolf:head', () => new THREE.SphereGeometry(0.28, 10, 8)), furMat);
     head.scale.set(0.88, 0.85, 1.15);
     head.position.set(0, 0.9, 0.86);
     bodyGroup.add(head);
 
-    const snout = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.15, 0.42, 8)), bellyMat);
+    const snout = new THREE.Mesh(this.getSharedGeo('wolf:snout', () => new THREE.ConeGeometry(0.15, 0.42, 8)), bellyMat);
     snout.rotation.x = Math.PI / 2;
     snout.position.set(0, 0.83, 1.18);
     bodyGroup.add(snout);
 
-    const earGeo = this.trackGeo(new THREE.ConeGeometry(0.09, 0.24, 5));
+    const earGeo = this.getSharedGeo('wolf:ear', () => new THREE.ConeGeometry(0.09, 0.24, 5));
     const earL = new THREE.Mesh(earGeo, furMat);
     earL.position.set(-0.15, 1.18, 0.78);
-    const earR = earL.clone();
-    earR.position.x = 0.15;
+    const earR = new THREE.Mesh(earGeo, furMat);
+    earR.position.set(0.15, 1.18, 0.78);
     bodyGroup.add(earL, earR);
 
-    const eyeGeo = this.trackGeo(new THREE.SphereGeometry(0.048, 6, 5));
+    const eyeGeo = this.getSharedGeo('wolf:eye', () => new THREE.SphereGeometry(0.048, 6, 5));
     const eyeL = new THREE.Mesh(eyeGeo, coreMat);
     eyeL.position.set(-0.12, 0.94, 1.12);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = 0.12;
+    const eyeR = new THREE.Mesh(eyeGeo, coreMat);
+    eyeR.position.set(0.12, 0.94, 1.12);
     bodyGroup.add(eyeL, eyeR);
 
-    const tail = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.11, 0.65, 6)), furMat);
+    const tail = new THREE.Mesh(this.getSharedGeo('wolf:tail', () => new THREE.ConeGeometry(0.11, 0.65, 6)), furMat);
     tail.position.set(0, 0.72, -0.82);
     tail.rotation.x = -0.85;
     bodyGroup.add(tail);
 
-    const legGeo = this.trackGeo(new THREE.CapsuleGeometry(0.085, 0.36, 4, 8));
-    legGeo.translate(0, -0.26, 0);
+    const legGeo = this.getSharedGeo('wolf:leg', () => {
+      const g = new THREE.CapsuleGeometry(0.085, 0.36, 4, 8);
+      g.translate(0, -0.26, 0);
+      return g;
+    });
     const limbs: THREE.Object3D[] = [];
     for (const [lx, lz] of [
       [-0.22, 0.48],
@@ -402,6 +444,9 @@ export class EnemyManager {
       bodyGroup,
       limbs,
       coreMat,
+      flashCoreMat,
+      coreMeshes: [eyeL, eyeR],
+      isFlashing: false,
       hp: 420_000_000,
       maxHp: 420_000_000,
       attackDamage: 32_000_000,
@@ -436,7 +481,7 @@ export class EnemyManager {
     root.add(bodyGroup);
     this.addContactShadow(root, 2.8);
 
-    const rockMat = this.trackMat(
+    const rockMat = this.getSharedMat('golem:rock', () =>
       new THREE.MeshStandardMaterial({
         color: 0x333945,
         map: this.textures.stoneAlbedo,
@@ -444,7 +489,7 @@ export class EnemyManager {
         metalness: 0.12,
       }),
     );
-    const coreMat = this.trackMat(
+    const coreMat = this.getSharedMat('golem:core', () =>
       new THREE.MeshStandardMaterial({
         color: 0xff7b39,
         emissive: 0xff4500,
@@ -452,34 +497,48 @@ export class EnemyManager {
         roughness: 0.3,
       }),
     );
+    const flashCoreMat = this.getSharedMat('golem:coreFlash', () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xff4500,
+        emissiveIntensity: 5.2,
+        roughness: 0.16,
+      }),
+    );
 
-    const torso = new THREE.Mesh(this.trackGeo(new THREE.DodecahedronGeometry(0.95, 0)), rockMat);
+    const torso = new THREE.Mesh(this.getSharedGeo('golem:torso', () => new THREE.DodecahedronGeometry(0.95, 0)), rockMat);
     torso.position.y = 1.65;
     torso.scale.set(1.15, 1.05, 0.9);
     bodyGroup.add(torso);
 
-    const core = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.38, 0)), coreMat);
+    const core = new THREE.Mesh(this.getSharedGeo('golem:core', () => new THREE.OctahedronGeometry(0.38, 0)), coreMat);
     core.position.set(0, 1.65, 0.72);
     bodyGroup.add(core);
 
-    const head = new THREE.Mesh(this.trackGeo(new THREE.DodecahedronGeometry(0.36, 0)), rockMat);
+    const head = new THREE.Mesh(this.getSharedGeo('golem:head', () => new THREE.DodecahedronGeometry(0.36, 0)), rockMat);
     head.position.set(0, 2.65, 0.12);
     bodyGroup.add(head);
 
-    const visor = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.08, 0.08, 0.44, 6)), coreMat);
+    const visor = new THREE.Mesh(this.getSharedGeo('golem:visor', () => new THREE.CylinderGeometry(0.08, 0.08, 0.44, 6)), coreMat);
     visor.rotation.z = Math.PI / 2;
     visor.position.set(0, 2.68, 0.41);
     bodyGroup.add(visor);
 
-    const armGeo = this.trackGeo(new THREE.CapsuleGeometry(0.24, 0.92, 4, 8));
-    armGeo.translate(0, -0.58, 0);
+    const armGeo = this.getSharedGeo('golem:arm', () => {
+      const g = new THREE.CapsuleGeometry(0.24, 0.92, 4, 8);
+      g.translate(0, -0.58, 0);
+      return g;
+    });
     const armL = new THREE.Mesh(armGeo, rockMat);
     armL.position.set(-1.18, 2.05, 0);
     const armR = new THREE.Mesh(armGeo, rockMat);
     armR.position.set(1.18, 2.05, 0);
 
-    const legGeo = this.trackGeo(new THREE.CapsuleGeometry(0.24, 0.56, 4, 8));
-    legGeo.translate(0, -0.48, 0);
+    const legGeo = this.getSharedGeo('golem:leg', () => {
+      const g = new THREE.CapsuleGeometry(0.24, 0.56, 4, 8);
+      g.translate(0, -0.48, 0);
+      return g;
+    });
     const legL = new THREE.Mesh(legGeo, rockMat);
     legL.position.set(-0.48, 0.96, 0);
     const legR = new THREE.Mesh(legGeo, rockMat);
@@ -500,6 +559,9 @@ export class EnemyManager {
       bodyGroup,
       limbs: [legL, legR, armL, armR],
       coreMat,
+      flashCoreMat,
+      coreMeshes: [core, visor],
+      isFlashing: false,
       hp: 950_000_000,
       maxHp: 950_000_000,
       attackDamage: 52_000_000,
@@ -534,10 +596,10 @@ export class EnemyManager {
     root.add(bodyGroup);
     this.addContactShadow(root, 1.9);
 
-    const cloakMat = this.trackMat(
+    const cloakMat = this.getSharedMat('wraith:cloak', () =>
       new THREE.MeshStandardMaterial({ color: 0x1e1b3a, roughness: 0.78, metalness: 0.2 }),
     );
-    const coreMat = this.trackMat(
+    const coreMat = this.getSharedMat('wraith:core', () =>
       new THREE.MeshStandardMaterial({
         color: 0xc084fc,
         emissive: 0xa855f7,
@@ -545,25 +607,35 @@ export class EnemyManager {
         roughness: 0.25,
       }),
     );
+    const flashCoreMat = this.getSharedMat('wraith:coreFlash', () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xa855f7,
+        emissiveIntensity: 5.2,
+        roughness: 0.16,
+      }),
+    );
 
-    const robe = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.62, 1.85, 6)), cloakMat);
+    const robe = new THREE.Mesh(this.getSharedGeo('wraith:robe', () => new THREE.ConeGeometry(0.62, 1.85, 6)), cloakMat);
     robe.position.y = 1.1;
     robe.castShadow = true;
     bodyGroup.add(robe);
 
-    const hood = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.28, 8, 7)), cloakMat);
+    const hood = new THREE.Mesh(this.getSharedGeo('wraith:hood', () => new THREE.SphereGeometry(0.28, 8, 7)), cloakMat);
     hood.scale.set(1.0, 1.15, 1.1);
     hood.position.set(0, 2.15, 0);
     bodyGroup.add(hood);
 
-    const faceGlow = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.14, 0)), coreMat);
+    const faceGlow = new THREE.Mesh(this.getSharedGeo('wraith:face', () => new THREE.OctahedronGeometry(0.14, 0)), coreMat);
     faceGlow.position.set(0, 2.15, 0.2);
     bodyGroup.add(faceGlow);
 
     const weaponPivot = new THREE.Group();
     weaponPivot.position.set(0.55, 1.5, 0.2);
-    const blade = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.11, 1.45, 4)), coreMat);
+    const blade = new THREE.Mesh(this.getSharedGeo('wraith:blade', () => new THREE.ConeGeometry(0.11, 1.45, 4)), coreMat);
     blade.position.y = 0.55;
+    blade.updateMatrix();
+    blade.matrixAutoUpdate = false;
     weaponPivot.add(blade);
     bodyGroup.add(weaponPivot);
 
@@ -581,6 +653,9 @@ export class EnemyManager {
       limbs: [robe],
       weaponPivot,
       coreMat,
+      flashCoreMat,
+      coreMeshes: [faceGlow, blade],
+      isFlashing: false,
       hp: 640_000_000,
       maxHp: 640_000_000,
       attackDamage: 42_000_000,
@@ -653,41 +728,18 @@ export class EnemyManager {
       }
     }
 
-    if (enemy.kind === 'boss' && ENGINE_TUNING_100.bossPhysicsEnabled) {
-      const heavyHit = effectiveCrit || effectiveAmt >= enemy.maxHp * ENGINE_TUNING_100.bossStaggerThresholdRatio;
-      let headBroken = false;
-      if (hitZone === 'head') {
-        enemy.headStagger = (enemy.headStagger ?? 0) + (effectiveCrit ? 28 : 16);
-        if (enemy.headStagger >= 65) {
-          enemy.headStagger = 0;
-          headBroken = true;
-        }
-      }
-      const superKnockdown =
-        (headBroken || (isCrit && effectiveAmt >= enemy.maxHp * 0.085)) &&
-        (this.bossKnockdownImmunity.get(enemy) ?? 0) <= 0 &&
-        enemy.state !== 'windup';
-      if (superKnockdown) {
-        enemy.velY = Math.max(enemy.velY ?? 0, (ENGINE_TUNING_100.bossCritLaunchVy * 0.95) / Math.sqrt(effectiveMass));
-        enemy.knockdownTimer = 0.38;
-        enemy.getUpTimer = 0;
-        enemy.bossAnimState = 'knockdown';
-        this.bossKnockdownImmunity.set(enemy, 7.5);
-      } else if (effectiveCrit && (enemy.velY ?? 0) <= 0.1 && (this.bossKnockdownImmunity.get(enemy) ?? 0) <= 0) {
-        enemy.velY = Math.max(enemy.velY ?? 0, ENGINE_TUNING_100.bossCritLaunchVy / Math.sqrt(effectiveMass));
-      } else if (heavyHit && (enemy.velY ?? 0) <= 0.1) {
-        enemy.velY = Math.max(enemy.velY ?? 0, (ENGINE_TUNING_100.bossHeavyLaunchVy * 0.75) / Math.sqrt(effectiveMass));
-      }
-      enemy.hitReactionTimer = effectiveCrit ? 0.3 : heavyHit ? 0.2 : 0.12;
-
+    if (enemy.kind === 'boss') {
+      // Giant Bosses are completely immune to stun/knockdown freeze locks so focus-fire never pins them down
+      enemy.stunTimer = 0;
+      enemy.knockdownTimer = 0;
+      enemy.getUpTimer = 0;
+      enemy.hitReactionTimer = 0;
       if (enemy.bossRig) {
-        const pitchImp = (hitZone === 'head' ? -4.2 : effectiveCrit ? -3.6 : heavyHit ? -2.2 : -1.4) / Math.sqrt(effectiveMass);
-        const rollImp = (Math.random() - 0.5) * (effectiveCrit ? 3.2 : 1.8);
-        const yawImp = (Math.random() - 0.5) * (effectiveCrit ? 2.4 : 1.2);
+        const heavyHit = effectiveCrit || effectiveAmt >= enemy.maxHp * ENGINE_TUNING_100.bossStaggerThresholdRatio;
+        const pitchImp = (hitZone === 'head' ? -1.4 : heavyHit ? -0.9 : -0.45) / Math.sqrt(effectiveMass);
+        const rollImp = (Math.random() - 0.5) * (effectiveCrit ? 1.1 : 0.6);
+        const yawImp = (Math.random() - 0.5) * (effectiveCrit ? 0.8 : 0.4);
         enemy.bossRig.triggerHitImpulse(pitchImp, rollImp, yawImp);
-        if (heavyHit && enemy.state !== 'windup' && !superKnockdown) {
-          enemy.bossAnimState = effectiveCrit ? 'stagger' : 'hit_reaction';
-        }
       }
       this.vfx.spawnDebrisDust(enemy.pos.x, enemy.pos.y, enemy.pos.z, effectiveCrit ? 4.5 : 2.6, effectiveCrit ? 10 : 5);
     } else if (effectiveCrit) {
@@ -752,7 +804,7 @@ export class EnemyManager {
       enemy.state = 'dead';
       enemy.bossAnimState = 'death';
       enemy.deathAnimTimer = enemy.kind === 'boss' ? 1.8 : 0.6;
-      enemy.respawnTimer = enemy.kind === 'boss' ? 99999 : 24;
+      enemy.respawnTimer = enemy.kind === 'boss' ? 30.0 : 24;
       enemy.isFlying = false;
       this.vfx.spawnShockwave(
         enemy.pos.x,
@@ -1028,7 +1080,17 @@ export class EnemyManager {
           }
           if (allowBossAutoRespawn) {
             e.respawnTimer -= dt;
-            if (e.respawnTimer <= 0) this.respawnEnemy(e);
+            if (e.respawnTimer <= 0) {
+              const spawnX = e.spawnPos.x;
+              const spawnZ = e.spawnPos.z;
+              this.group.remove(e.root);
+              e.bossRig?.dispose();
+              this.enemies.splice(i, 1);
+              i--;
+              const randBoss = BOSS_DATABASE[Math.floor(Math.random() * BOSS_DATABASE.length)];
+              const freshBoss = this.spawnLegendaryBoss(randBoss.id, spawnX, spawnZ, false);
+              cb.onSecondBossSpawn?.(freshBoss);
+            }
           }
           continue;
         }
@@ -1041,14 +1103,30 @@ export class EnemyManager {
 
       if (e.hitFlash > 0) {
         e.hitFlash -= dt;
-        e.coreMat.emissiveIntensity = e.hitFlash > 0 ? 5.2 : e.phase === 3 ? 4.8 : e.phase === 2 ? 3.5 : 2.3;
+        if (e.flashCoreMat && e.coreMeshes) {
+          const shouldFlash = e.hitFlash > 0;
+          if (shouldFlash !== Boolean(e.isFlashing)) {
+            e.isFlashing = shouldFlash;
+            const mat = shouldFlash ? e.flashCoreMat : e.coreMat;
+            for (let cm = 0; cm < e.coreMeshes.length; cm++) {
+              e.coreMeshes[cm].material = mat;
+            }
+          }
+        } else {
+          e.coreMat.emissiveIntensity = e.hitFlash > 0 ? 5.2 : e.phase === 3 ? 4.8 : e.phase === 2 ? 3.5 : 2.3;
+        }
       }
       if (e.slowTimer > 0) e.slowTimer -= dt;
       if ((e.evadeCooldown ?? 0) > 0) e.evadeCooldown = Math.max(0, (e.evadeCooldown ?? 0) - dt);
       if ((e.guardTimer ?? 0) > 0) e.guardTimer = Math.max(0, (e.guardTimer ?? 0) - dt);
       if ((e.guardCooldown ?? 0) > 0) e.guardCooldown = Math.max(0, (e.guardCooldown ?? 0) - dt);
 
-      if (e.stunTimer > 0) {
+      if (e.kind === 'boss') {
+        e.stunTimer = 0;
+        e.knockdownTimer = 0;
+        e.getUpTimer = 0;
+        e.bodyGroup.rotation.z = THREE.MathUtils.damp(e.bodyGroup.rotation.z, 0, 12, dt);
+      } else if (e.stunTimer > 0) {
         e.stunTimer -= dt;
         e.bodyGroup.rotation.z = Math.sin(elapsed * 28) * 0.08;
         continue;
@@ -1071,20 +1149,12 @@ export class EnemyManager {
         e.hitReactionTimer = Math.max(0, e.hitReactionTimer - dt);
       }
 
-      // Boss Knockdown -> Get-Up recovery sequence
+      // Boss knockdown/get-up lock removed so Bosses stay relentlessly active
       if (e.kind === 'boss') {
+        e.knockdownTimer = 0;
+        e.getUpTimer = 0;
         const kdImm = this.bossKnockdownImmunity.get(e) ?? 0;
         if (kdImm > 0) this.bossKnockdownImmunity.set(e, Math.max(0, kdImm - dt));
-        if ((e.knockdownTimer ?? 0) > 0) {
-          e.knockdownTimer = Math.max(0, (e.knockdownTimer ?? 0) - dt);
-          e.bossAnimState = 'knockdown';
-          if (e.knockdownTimer === 0) {
-            e.getUpTimer = 0.28;
-          }
-        } else if ((e.getUpTimer ?? 0) > 0) {
-          e.getUpTimer = Math.max(0, (e.getUpTimer ?? 0) - dt);
-          e.bossAnimState = 'get_up';
-        }
       }
 
       // Apply knockback decay + FULL-MAP arena boundary slide
@@ -1170,9 +1240,7 @@ export class EnemyManager {
         e.state = 'patrol';
       }
 
-      if (e.kind === 'boss' && ((e.knockdownTimer ?? 0) > 0 || (e.getUpTimer ?? 0) > 0)) {
-        // Boss pauses pursuit/attacks briefly while downed or getting back up
-      } else if (e.state === 'patrol') {
+      if (e.state === 'patrol') {
         e.bossAnimState = e.kind === 'boss' ? 'run' : 'idle';
         const patrolAngle = elapsed * (e.kind === 'boss' ? 0.25 : 0.45) + i * 1.8;
         const patrolRad = e.kind === 'boss' ? 240 : 52;
@@ -1191,8 +1259,9 @@ export class EnemyManager {
           e.state = 'chase';
           if (e.kind === 'boss') {
             e.bossAnimState = 'roar';
-            cb.onBossAudio?.('awakening', e.kind, true, e.pos);
-            cb.onPlaySfx('roar', e.pos);
+            const roarPos = e.bossRig ? e.bossRig.getHeadWorldPos(this.tmpVec) : e.pos;
+            cb.onBossAudio?.('awakening', e.kind, true, roarPos);
+            cb.onPlaySfx('roar', roarPos);
           }
         }
       } else if (e.state === 'flee') {
@@ -1245,7 +1314,10 @@ export class EnemyManager {
           e.bossAnimState = 'heavy_attack';
           this.vfx.spawnShockwave(e.pos.x, e.pos.y + 1.0, e.pos.z, 0xe11d48, 1.2, 14, 0.45);
           this.vfx.spawnAfterimage(e.pos.x, e.pos.y, e.pos.z, e.yaw, 0xe11d48);
-          cb.onBossAudio?.('charge', e.kind, true, e.pos);
+          const roarPos = e.bossRig ? e.bossRig.getHeadWorldPos(this.tmpVec) : e.pos;
+          cb.onBossAudio?.('charge', e.kind, true, roarPos);
+          cb.onPlaySfx('pillar', e.pos);
+          cb.onPlaySfx('explosion', e.pos);
         }
       } else if (e.state === 'chase') {
         let yawDelta = 0;
@@ -1259,17 +1331,15 @@ export class EnemyManager {
         const aiProf = e.kind === 'boss' && e.bossDef ? BOSS_AI_PROFILES[e.bossDef.aiArchetype] : null;
         const targetAirborneHeight = targetPos.y - this.terrain.getHeightAt(targetPos.x, targetPos.z);
 
-        // High-Speed Boss Flee-Around-Map trigger -> only when heavily mobbed or wounded so Boss fights aggressively!
+        // Short tactical reposition dash (24-42m) instead of fleeing 190m off-screen so Boss stays in the thick of combat
         if (
           e.kind === 'boss' &&
           (e.fleeCooldown ?? 0) <= 0 &&
           hasLivingHero &&
-          (nearbyEnemyCount >= 9 || (e.hp < e.maxHp * 0.45 && distToPlayer < 22))
+          (nearbyEnemyCount >= 14 || (e.hp < e.maxHp * 0.35 && distToPlayer < 18))
         ) {
           const awayAng = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 1.1;
-          const fleeDist =
-            ENGINE_TUNING_100.bossFleeMinDist +
-            Math.random() * (ENGINE_TUNING_100.bossFleeMaxDist - ENGINE_TUNING_100.bossFleeMinDist);
+          const fleeDist = 24 + Math.random() * 18;
           let fx = e.pos.x + Math.cos(awayAng) * fleeDist;
           let fz = e.pos.z + Math.sin(awayAng) * fleeDist;
           const fRad = Math.hypot(fx, fz);
@@ -1280,9 +1350,9 @@ export class EnemyManager {
           }
           e.fleeTargetX = fx;
           e.fleeTargetZ = fz;
-          e.fleeWaypoints = Math.random() < 0.4 ? 1 : 0;
-          e.fleeTimer = 2.6 + Math.random() * 1.2;
-          e.fleeCooldown = 18.0 + Math.random() * 6.0;
+          e.fleeWaypoints = 0;
+          e.fleeTimer = 1.05 + Math.random() * 0.45;
+          e.fleeCooldown = 24.0 + Math.random() * 8.0;
           e.counterReady = true;
           e.state = 'flee';
           e.bossAnimState = e.isFlying ? 'roar' : 'run';
@@ -1290,7 +1360,8 @@ export class EnemyManager {
             e.isFlying = true;
             e.velY = Math.max(e.velY ?? 0, 12.0);
           }
-          this.vfx.spawnShockwave(e.pos.x, e.pos.y + 0.8, e.pos.z, 0xf59e0b, 1.0, 12, 0.42);
+          this.vfx.spawnShockwave(e.pos.x, e.pos.y + 0.8, e.pos.z, 0xf59e0b, 1.0, 10, 0.36);
+          cb.onPlaySfx('pillar', e.pos);
         } else {
 
         // Archetype-based Flight Toggle without pointless sudden drops
@@ -1300,6 +1371,8 @@ export class EnemyManager {
             e.isFlying = true;
             e.velY = Math.max(e.velY ?? 0, 14.0);
             this.vfx.spawnShockwave(e.pos.x, e.pos.y + 1, e.pos.z, 0x38bdf8, 0.8, 8.5, 0.4);
+            cb.onPlaySfx('pillar', e.pos);
+            cb.onPlaySfx('explosion', e.pos);
           } else if (!shouldFly && e.isFlying && targetAirborneHeight < 2.0 && distToPlayer < 14 && (e.hitFlash > 0 || Math.random() < 0.25 * dt)) {
             e.isFlying = false;
           }
@@ -1334,8 +1407,8 @@ export class EnemyManager {
                 ? 'run'
                 : 'walk';
 
-        // Contextual 8-10 Skill Selector (covers close AoE, anti-air, mid charge, long beam/meteor)
-        const minSkillCd = aiProf ? Math.max(0.95, aiProf.minSkillIntervalSec * 0.48) : 1.45;
+        // Contextual 8-10 Skill Selector (fast relentless cadence balanced for 2 simultaneous giant Bosses)
+        const minSkillCd = aiProf ? Math.max(1.9, aiProf.minSkillIntervalSec * 0.72) : 2.35;
         if (e.kind === 'boss' && e.bossDef && e.specialCooldown <= 0 && distToPlayer < 130) {
           const chosen = this.selectContextualBossSkill(
             e,
@@ -1348,19 +1421,24 @@ export class EnemyManager {
             e.pendingSkillMeta = chosen;
             e.lastSkillKind = chosen.kind;
             if (!e.skillCooldowns) e.skillCooldowns = {};
-            e.skillCooldowns[chosen.kind] = Math.max(3.0, chosen.cooldownSec * (e.phase === 3 ? 0.62 : 0.8));
+            e.skillCooldowns[chosen.kind] = Math.max(3.6, chosen.cooldownSec * (e.phase === 3 ? 0.72 : 0.9));
             if (e.skillsUsedSet && !e.skillsUsedSet.includes(chosen.kind)) {
               e.skillsUsedSet.push(chosen.kind);
             }
             e.pendingTarget.copy(targetPos);
             e.state = 'windup';
-            e.stateTimer = Math.max(0.36, chosen.windupSec * (e.phase === 3 ? 0.7 : 0.88));
+            e.stateTimer = Math.max(0.36, chosen.windupSec * (e.phase === 3 ? 0.72 : 0.88));
             e.specialCooldown = Math.max(
               minSkillCd,
-              chosen.cooldownSec * (e.phase === 3 ? 0.42 : e.phase === 2 ? 0.52 : 0.64),
+              chosen.cooldownSec * (e.phase === 3 ? 0.65 : e.phase === 2 ? 0.78 : 0.90),
             );
             e.bossAnimState = e.phase === 3 ? 'roar' : 'skill_cast';
-            cb.onBossAudio?.('charge', e.kind, true, e.pos);
+            const castOrigin = e.bossRig
+              ? e.phase === 3
+                ? e.bossRig.getHeadWorldPos(this.tmpVec)
+                : this.tmpVec.set(e.pos.x, e.pos.y + Math.max(2.6, e.bossRig.headHeightLocal * 0.65), e.pos.z)
+              : e.pos;
+            cb.onBossAudio?.('charge', e.kind, true, castOrigin);
 
             if (
               chosen.kind === 'slam' ||
@@ -1369,6 +1447,8 @@ export class EnemyManager {
               chosen.kind === 'blood_frenzy_roar'
             ) {
               this.vfx.spawnTelegraph(e.pos.x, e.pos.y, e.pos.z, chosen.radius, e.stateTimer, chosen.colorHex);
+              cb.onPlaySfx('pillar', e.pos);
+              cb.onPlaySfx('explosion', e.pos);
             } else if (
               chosen.kind === 'lightning' ||
               chosen.kind === 'chaos_meteor' ||
@@ -1382,15 +1462,18 @@ export class EnemyManager {
               this.vfx.spawnTelegraph(targetPos.x, targetPos.y, targetPos.z, chosen.radius * 0.72, e.stateTimer, chosen.colorHex);
             }
           }
-        } else if (distToPlayer <= e.attackRange && Math.abs(targetPos.y - e.pos.y) < 12.0) {
+        } else if (distToPlayer <= e.attackRange && Math.abs(targetPos.y - e.pos.y) < 36.0) {
           if (e.attackCooldown <= 0) {
             e.state = 'windup';
-            e.stateTimer = e.kind === 'wolf' ? 0.32 : e.kind === 'boss' ? 0.44 : 0.44;
+            e.stateTimer = e.kind === 'wolf' ? 0.30 : e.kind === 'boss' ? 0.34 : 0.42;
             e.pendingSkill = 'cleave';
             e.pendingSkillMeta = undefined;
             e.pendingTarget.copy(targetPos);
             e.bossAnimState = e.phase >= 2 ? 'heavy_attack' : 'attack';
-            cb.onBossAudio?.('attack', e.kind, e.kind === 'boss', e.pos);
+            const atkOrigin = e.bossRig
+              ? this.tmpVec.set(e.pos.x, e.pos.y + Math.max(2.4, e.bossRig.headHeightLocal * 0.6), e.pos.z)
+              : this.tmpVec.set(e.pos.x, e.pos.y + Math.max(0.9, e.radius * 0.7), e.pos.z);
+            cb.onBossAudio?.('attack', e.kind, e.kind === 'boss', atkOrigin);
           } else if (e.kind === 'boss' && distToPlayer > 4.5) {
             // Smooth, wide-cadence tactical flank while waiting for melee swing (no rapid flip-spinning!)
             const strafeSign = ((Math.floor(elapsed * 0.32) + i) % 2 === 0) ? 1 : -1;
@@ -1432,6 +1515,8 @@ export class EnemyManager {
             e.vel.z += dirZ * 16;
             e.bossAnimState = 'takeoff';
             this.vfx.spawnShockwave(e.pos.x, e.pos.y, e.pos.z, 0xf59e0b, 1.0, 9.5, 0.45);
+            cb.onPlaySfx('pillar', e.pos);
+            cb.onPlaySfx('explosion', e.pos);
           }
         }
         }
@@ -1440,6 +1525,13 @@ export class EnemyManager {
         const windupTurnGuard = e.kind === 'boss' ? Math.max(6.8, e.radius * 1.15) : 2.4;
         if (distToPlayer > windupTurnGuard) {
           this.steerBossYaw(e, Math.atan2(dx, dz), dt, bossMaxTurnRate * 1.25);
+        }
+        // Colossal Boss surges forward even during windup so heroes can't effortlessly kite it
+        if (e.kind === 'boss' && distToPlayer > 5.2) {
+          const dirX = dx / Math.max(0.01, distToPlayer);
+          const dirZ = dz / Math.max(0.01, distToPlayer);
+          e.pos.x += dirX * e.moveSpeed * 0.85 * dt;
+          e.pos.z += dirZ * e.moveSpeed * 0.85 * dt;
         }
         if (e.weaponPivot) {
           e.weaponPivot.rotation.x = THREE.MathUtils.damp(e.weaponPivot.rotation.x, -1.35, 10, dt);
@@ -1458,7 +1550,10 @@ export class EnemyManager {
 
           if (e.kind === 'wraith' || e.pendingSkill === 'volley' || e.pendingSkill === 'breath_cone') {
             const count = e.pendingSkill === 'breath_cone' ? 5 : e.kind === 'boss' ? 4 : 1;
-            cb.onBossAudio?.('special', e.kind, e.kind === 'boss', e.pos);
+            const headPos = e.bossRig
+              ? e.bossRig.getHeadWorldPos(this.tmpVec)
+              : this.tmpVec.set(e.pos.x, e.pos.y + (e.kind === 'boss' ? 5.6 : 1.6), e.pos.z);
+            cb.onBossAudio?.('special', e.kind, e.kind === 'boss', headPos);
             for (let k = 0; k < count; k++) {
               const spread = (k - (count - 1) / 2) * (e.pendingSkill === 'breath_cone' ? 0.22 : 0.26);
               const ang = e.yaw + spread;
@@ -1483,6 +1578,7 @@ export class EnemyManager {
             this.vfx.spawnDebrisDust(e.pos.x, e.pos.y, e.pos.z, 6.5, 16);
             this.vfx.spawnBurst(e.pos.x, e.pos.y + 1.0, e.pos.z, skColor, 30, 10, 1.5);
             cb.onBossAudio?.(e.phase >= 2 ? 'ultimate' : 'special', e.kind, true, e.pos);
+            cb.onPlaySfx('explosion', e.pos);
             cb.onPlaySfx(e.pendingSkill === 'freeze_field' ? 'frost' : 'flame', e.pos);
             applyAoeToTargets(e.pos.x, e.pos.z, rad, dmg, e.kind === 'boss', dx, dz);
           } else if (e.pendingSkill === 'lightning' || e.pendingSkill === 'chaos_meteor') {
@@ -1522,15 +1618,15 @@ export class EnemyManager {
             // NEW SKILL 1: 5 cascading meteor strikes toward & around target
             cb.onBossAudio?.('ultimate', e.kind, true, e.pendingTarget);
             cb.onPlaySfx('explosion', e.pendingTarget);
-            for (let m = 0; m < 5; m++) {
-              const ang = (m / 5) * Math.PI * 2;
-              const mx = e.pendingTarget.x + (m === 0 ? 0 : Math.cos(ang) * 5.2);
-              const mz = e.pendingTarget.z + (m === 0 ? 0 : Math.sin(ang) * 5.2);
+            for (let m = 0; m < 3; m++) {
+              const ang = (m / 3) * Math.PI * 2;
+              const mx = e.pendingTarget.x + (m === 0 ? 0 : Math.cos(ang) * 5.8);
+              const mz = e.pendingTarget.z + (m === 0 ? 0 : Math.sin(ang) * 5.8);
               const my = this.terrain.getHeightAt(mx, mz);
               this.vfx.spawnLightningBolt(mx, my, mz, skColor);
-              this.vfx.spawnGroundCrack(mx, my, mz, 5.2, true);
-              this.vfx.spawnBurst(mx, my + 1.5, mz, skColor, 18, 9.5, 1.4);
-              applyAoeToTargets(mx, mz, 6.0, dmg, e.kind === 'boss', targetPos.x - mx, targetPos.z - mz);
+              this.vfx.spawnGroundCrack(mx, my, mz, 6.2, true);
+              this.vfx.spawnBurst(mx, my + 1.5, mz, skColor, 14, 9.5, 1.4);
+              applyAoeToTargets(mx, mz, 6.8, dmg, e.kind === 'boss', targetPos.x - mx, targetPos.z - mz);
             }
           } else if (e.pendingSkill === 'void_vortex_pull') {
             // NEW SKILL 2: Swirling gravity vortex + inward burst
@@ -1547,6 +1643,7 @@ export class EnemyManager {
             // NEW SKILL 3: 3 diverging seismic fissure waves
             cb.onBossAudio?.('special', e.kind, true, e.pos);
             cb.onPlaySfx('pillar', e.pos);
+            cb.onPlaySfx('explosion', e.pos);
             for (let f = -1; f <= 1; f++) {
               const ang = e.yaw + f * 0.34;
               const rx = e.pos.x + Math.sin(ang) * (rad * 0.65);
@@ -1657,11 +1754,31 @@ export class EnemyManager {
               );
             }
           } else {
-            if (distToPlayer <= e.attackRange + 4.2) {
+            if (e.kind === 'boss') {
+              const bossTilts = [0.18, -1.18, 1.18, 0.68, -0.72, Math.PI * 0.45];
+              const swingIdx = Math.floor(elapsed * 2.5 + i);
+              const tiltZ = bossTilts[swingIdx % bossTilts.length];
+              this.vfx.spawnSlashArc(
+                e.pos.x + Math.sin(e.yaw) * 4.5,
+                e.pos.y + Math.max(2.5, Math.min(18, targetPos.y - e.pos.y + 1.5)),
+                e.pos.z + Math.cos(e.yaw) * 4.5,
+                e.yaw,
+                tiltZ,
+                skColor,
+                2.8,
+                10.2,
+                26,
+                0.32,
+              );
+              if (e.phase >= 2 && swingIdx % 2 === 0) {
+                this.vfx.spawnShockwave(e.pos.x + Math.sin(e.yaw) * 5.0, e.pos.y + 0.5, e.pos.z + Math.cos(e.yaw) * 5.0, skColor, 1.5, 11.5, 0.34);
+              }
+            }
+            if (distToPlayer <= e.attackRange + 5.0) {
               this.tmpVec.set(dx, 0, dz).normalize();
               dealHitToTarget(targetId, dmg, this.tmpVec, e.kind === 'boss');
               if (e.kind === 'boss') {
-                applyAoeToTargets(e.pos.x + Math.sin(e.yaw) * 4.5, e.pos.z + Math.cos(e.yaw) * 4.5, e.attackRange * 0.85, Math.round(dmg * 0.75), true, dx, dz);
+                applyAoeToTargets(e.pos.x + Math.sin(e.yaw) * 5.0, e.pos.z + Math.cos(e.yaw) * 5.0, Math.max(12, e.attackRange * 0.95), Math.round(dmg * 0.8), true, dx, dz);
               }
             }
           }
@@ -1673,8 +1790,8 @@ export class EnemyManager {
         }
         if (e.stateTimer <= 0) {
           e.state = 'recover';
-          e.stateTimer = e.kind === 'boss' ? 0.38 : 0.36;
-          e.attackCooldown = e.kind === 'wolf' ? 0.85 : e.kind === 'boss' ? (e.phase === 3 ? 0.65 : 0.88) : 1.2;
+          e.stateTimer = e.kind === 'boss' ? 0.24 : 0.34;
+          e.attackCooldown = e.kind === 'wolf' ? 0.85 : e.kind === 'boss' ? (e.phase === 3 ? 0.58 : 0.74) : 1.2;
         }
       } else if (e.state === 'recover') {
         e.stateTimer -= dt;
@@ -1702,6 +1819,8 @@ export class EnemyManager {
             this.vfx.spawnDebrisDust(e.pos.x, groundY, e.pos.z, e.kind === 'boss' ? 4.8 : 2.4, e.kind === 'boss' ? 12 : 6);
             if (e.kind === 'boss') {
               this.vfx.spawnShockwave(e.pos.x, groundY, e.pos.z, 0x94a3b8, 0.7, 7.2, 0.42);
+              cb.onBossAudio?.('movement', e.kind, true, e.pos);
+              cb.onPlaySfx(impactVy < -12 ? 'dive' : 'pillar', e.pos);
             }
           }
         }
@@ -1722,6 +1841,9 @@ export class EnemyManager {
         e.bossRig.updateAnimation(dt, elapsed, e.bossAnimState || 'idle', e.phase, camDist, (strength) => {
           if (camDist < 70) {
             this.vfx.spawnDebrisDust(e.pos.x, e.pos.y, e.pos.z, 2.2 * strength, 4);
+          }
+          if (camDist < 120) {
+            cb.onBossAudio?.('movement', e.kind, true, e.pos);
           }
         });
       } else {

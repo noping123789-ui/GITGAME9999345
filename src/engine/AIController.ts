@@ -257,7 +257,7 @@ export class AIController {
     const combo = ((f.combatMoveComboStep || 1) % 3) + 1;
 
     // 0. Leaping Boss Head-Stomp ("Đạp Đầu Boss") when rushing a colossal Boss!
-    if (target.isBoss && dist < 24 && (f.combatMoveCooldowns['head_stomp'] || 0) <= 0 && Math.random() < 0.45) {
+    if (target.isBoss && dist < 24 && (f.combatMoveCooldowns['head_stomp'] || 0) <= 0 && Math.random() < 0.18) {
       return combat.startDynamicCombatMove(f, 'head_stomp', aimPos, combo);
     }
 
@@ -319,85 +319,85 @@ export class AIController {
   }
 
   public chooseBestSkill(fighter: FighterRuntime, target: DamageableTarget, dist: number): SkillConfig {
+    const skills = fighter.skills;
+    const total = skills.length;
+    if (total === 0) return fighter.skills[0];
+    const cds = fighter.cooldowns;
+    const mp = fighter.mp;
     const hpRatio = fighter.hp / Math.max(1, fighter.maxHp);
-    const ready: SkillConfig[] = [];
 
-    for (let i = 0; i < fighter.skills.length; i++) {
-      const sk = fighter.skills[i];
-      if (fighter.cooldowns[i] <= 0 && fighter.mp >= sk.mpCost) {
-        ready.push(sk);
+    // Helper: probe up to `tries` random indices inside [lo, hi) for a ready skill in range
+    const pickReadyInRange = (lo: number, hi: number, tries: number, rangePad = 2.0): SkillConfig | null => {
+      const start = Math.max(0, lo);
+      const end = Math.min(total, hi);
+      const span = end - start;
+      if (span <= 0) return null;
+      for (let t = 0; t < tries; t++) {
+        const idx = start + Math.floor(Math.random() * span);
+        const sk = skills[idx];
+        if (cds[idx] <= 0 && mp >= sk.mpCost && dist <= sk.castRange + rangePad) {
+          return sk;
+        }
+      }
+      return null;
+    };
+
+    // High-variety rotation across ALL 6 Eteru pools (39 Attacks, 59 Blocks, 200 Parts, 7 Reactions, 561 Minis, 5,064 Presets)
+    if (total > 1059) {
+      const roll = Math.random();
+      if (roll < (fighter.isPlayer ? 0.24 : 0.22)) {
+        const atk = pickReadyInRange(1020, 1059, 10, 3.5);
+        if (atk) return atk;
+      } else if (roll < 0.42) {
+        const blk = pickReadyInRange(1059, 1118, 10, 3.5);
+        if (blk) return blk;
+      } else if (roll < 0.58) {
+        const prt = pickReadyInRange(1118, 1318, 10, 3.5);
+        if (prt) return prt;
+      } else if (roll < 0.66) {
+        const rxn = pickReadyInRange(1318, 1325, 6, 3.5);
+        if (rxn) return rxn;
+      } else if (roll < 0.78) {
+        const min = pickReadyInRange(1325, 1886, 10, 3.5);
+        if (min) return min;
+      } else if (roll < 0.94) {
+        const vfx = pickReadyInRange(1886, total, 14, 3.5);
+        if (vfx) return vfx;
       }
     }
 
+    // Defensive / sustain check on low HP (small fixed scan over base defensive/internal slots)
     if (hpRatio < 0.38) {
-      const shield = ready.find((s) => s.effect === 'shield' || s.category9 === 'defensive');
-      if (shield && fighter.shieldTimer <= 0) return shield;
-      const drain = ready.find((s) => s.effect === 'lifesteal' && dist <= s.castRange);
-      if (drain) return drain;
-      const counter = ready.find((s) => s.effect === 'counter');
-      if (counter && fighter.counterTimer <= 0 && dist < 5.5) return counter;
-      const stealth = ready.find((s) => s.effect === 'stealth');
-      if (stealth && fighter.stealthTimer <= 0) return stealth;
-    }
-
-    if ((hpRatio < 0.65 || target.isBoss) && fighter.transformTimer <= 0) {
-      const transforms = ready.filter((s) => s.category9 === 'transformation' || s.effect === 'transform');
-      if (transforms.length > 0 && Math.random() < 0.48) {
-        return transforms[Math.floor(Math.random() * transforms.length)];
+      for (let i = 115; i < Math.min(135, total); i++) {
+        const sk = skills[i];
+        if (cds[i] <= 0 && mp >= sk.mpCost && (sk.effect === 'shield' || sk.category9 === 'defensive')) {
+          if (fighter.shieldTimer <= 0) return sk;
+        }
       }
     }
 
-    const summons = ready.filter(
-      (s) => (s.category9 === 'summoning' || s.category9 === 'internal_energy') && dist <= s.castRange + 3,
-    );
-    if (summons.length > 0 && Math.random() < 0.28) {
-      return summons[Math.floor(Math.random() * summons.length)];
-    }
-
-    if (dist < 6.5 && Math.random() < 0.38) {
-      const ccPool = ready.filter(
-        (s) =>
-          s.category9 === 'cc_support' ||
-          s.effect === 'timeFreeze' ||
-          s.effect === 'reverseGravity' ||
-          s.effect === 'counter',
-      );
-      if (ccPool.length > 0) return ccPool[Math.floor(Math.random() * ccPool.length)];
+    // Transformation / Ultimate check against Bosses or wounded state
+    if ((hpRatio < 0.65 || target.isBoss) && fighter.transformTimer <= 0 && Math.random() < 0.28) {
+      const trf = pickReadyInRange(95, 115, 4, 4.0);
+      if (trf) return trf;
     }
 
     if (dist > 8.5 || dist > fighter.charDef.preferredRange + 2.4) {
-      const rangedPool = ready.filter(
-        (s) =>
-          (s.category === 'ranged' || s.projectileSpeed > 0 || s.castRange >= 12 || s.category9 === 'aoe') &&
-          dist <= s.castRange + 2.5,
-      );
-      if (rangedPool.length > 0 && (dist > 9.5 || Math.random() < 0.78)) {
-        const longRange = rangedPool.filter((s) => s.slot > 220 || s.projectileSpeed > 0);
-        const pool = longRange.length > 0 && Math.random() < 0.72 ? longRange : rangedPool;
-        return pool[Math.floor(Math.random() * pool.length)];
-      }
-
-      const gap = ready.filter(
-        (s) => (s.animType === 'flyDive' || s.animType === 'slide') && dist <= s.castRange + 3,
-      );
-      if (gap.length > 0) return gap[Math.floor(Math.random() * gap.length)];
+      const ranged = pickReadyInRange(220, Math.min(total, 1020), 8, 2.5) || pickReadyInRange(1886, total, 8, 2.5);
+      if (ranged) return ranged;
     }
 
-    const ults = ready.filter((s) => (s.category9 === 'ultimate' || s.category === 'ultimate') && dist <= s.castRange);
-    if (ults.length > 0 && (target.hp > fighter.attackPower * 1.5 || target.isBoss) && Math.random() < 0.45) {
-      return ults[Math.floor(Math.random() * ults.length)];
+    if ((target.hp > fighter.attackPower * 1.5 || target.isBoss) && Math.random() < 0.32) {
+      const ult = pickReadyInRange(150, 180, 5, 2.0);
+      if (ult) return ult;
     }
 
-    const inRange = ready.filter(
-      (s) => s.slot > 1 && dist <= s.castRange && s.category !== 'defense' && s.effect !== 'stealth',
+    // Fast fallback across full skill catalog (O(1) bounded)
+    return (
+      pickReadyInRange(1, total, 12, 1.5) ||
+      pickReadyInRange(1, Math.min(220, total), 12, 1.5) ||
+      skills[0]
     );
-    if (inRange.length > 0) {
-      const aoeOrSpecial = inRange.filter((s) => s.slot > 220 || s.slot > 30);
-      const pool = aoeOrSpecial.length > 0 && Math.random() < 0.78 ? aoeOrSpecial : inRange;
-      return pool[Math.floor(Math.random() * pool.length)];
-    }
-
-    return fighter.skills[0];
   }
 
   public updateFighterAI(
@@ -472,8 +472,8 @@ export class AIController {
       }
     }
     const nearFinishKill = Boolean(target && !target.isBoss && target.hp / Math.max(1, target.maxHp) < 0.28 && Math.hypot(target.pos.x - f.pos.x, target.pos.z - f.pos.z) < 15);
-    if ((roam.cooldown <= 0 || (targetDied && Math.random() < 0.42)) && !nearFinishKill && !f.pendingSkill && !f.combatMove) {
-      roam.cooldown = 15.0 + Math.random() * 9.0;
+    if ((roam.cooldown <= 0 || (targetDied && Math.random() < 0.06)) && !nearFinishKill && !f.pendingSkill && !f.combatMove) {
+      roam.cooldown = 45.0 + Math.random() * 20.0;
       // Pick another warzone (>180m away), prioritizing zones with living Bosses or Monsters
       let bestZone = (roam.zoneIdx + 1) % WARZONE_CENTERS.length;
       let bestZoneWeight = -Infinity;
@@ -500,7 +500,7 @@ export class AIController {
         }
       }
       roam.zoneIdx = bestZone;
-      roam.transitTimer = 5.4;
+      roam.transitTimer = 2.0;
       f.aiDecisionTimer = 0;
     }
 
@@ -554,7 +554,7 @@ export class AIController {
     f.aiDecisionTimer -= dt;
     const needTargetPick = !target || f.aiDecisionTimer <= 0;
     if (needTargetPick) {
-      f.aiDecisionTimer = 0.45 + Math.random() * 0.25;
+      f.aiDecisionTimer = 0.28 + Math.random() * 0.16;
       let bestScore = Infinity;
       let chosen: DamageableTarget | null = null;
       const role = f.tacticalRole || 'duelist';
@@ -677,8 +677,8 @@ export class AIController {
 
     // Reactive Agile Evasion against Boss AoE Telegraphs / Shockwaves / Heavy Incoming Blows
     const activeTelegraph = this.vfx?.getActiveTelegraphDanger(f.pos.x, f.pos.z, 2.0) || null;
-    const bossDangerClose = Boolean(nearbyBoss && nearbyBossDist < nearbyBoss.radius + 9.5 && (f.hitFlashTimer > 0.04 || Math.random() < 0.04));
-    if ((activeTelegraph || f.hitStunTimer > 0 || bossDangerClose) && !f.pendingSkill && !f.combatMove && f.aiState !== 'DODGE' && Math.random() < (activeTelegraph ? 0.55 : 0.22)) {
+    const bossDangerClose = Boolean(nearbyBoss && nearbyBossDist < nearbyBoss.radius + 9.5 && (f.hitFlashTimer > 0.04 || Math.random() < 0.01));
+    if ((activeTelegraph || f.hitStunTimer > 0 || bossDangerClose) && !f.pendingSkill && !f.combatMove && f.aiState !== 'DODGE' && Math.random() < (activeTelegraph ? 0.18 : 0.06)) {
       const threatTarget = target || nearbyBoss;
       const evadeAim = threatTarget ? this.getSmartTargetAimPos(f, threatTarget, distToTarget) : f.pos;
       const evadeOutX = activeTelegraph ? f.pos.x - activeTelegraph.cx : -Math.sin(f.yaw);
@@ -697,8 +697,8 @@ export class AIController {
         combat.startDynamicCombatMove(f, 'spin_attack', evadeAim, 1);
       } else {
         f.aiState = 'DODGE';
-        f.aiTimer = 0.34;
-        f.invulnTimer = 0.36;
+        f.aiTimer = 0.22;
+        f.invulnTimer = 0.26;
         combat.notifyDodgeWindow(f, 0.95);
         f.dodgeDir.set(evadeOutX / evadeLen, 0, evadeOutZ / evadeLen);
       }
@@ -715,7 +715,7 @@ export class AIController {
           battlefield.hitTrapOrStructureAt(f.pos, f.attackPower * 1.3, f.team);
         }
       }
-      if (f.castTimer >= f.pendingSkill.castTime + 0.24 && f.flyTimer <= 0 && !f.divePending) {
+      if (f.castTimer >= f.pendingSkill.castTime + 0.06 && f.flyTimer <= 0 && !f.divePending) {
         f.pendingSkill = null;
       }
       const strafeInput = this.buildCombatStrafeInput(f, target, distToTarget, elapsed, tactic, distToTarget > 3.5);
@@ -921,11 +921,12 @@ export class AIController {
 
     // Active Combat: mix Dynamic Combat Moves + Skills while strafing/flanking
     const strafeInput = this.buildCombatStrafeInput(f, target, dist, elapsed, tactic, dist > 6);
-    const chosenSkill = this.chooseBestSkill(f, target, dist);
+    const skipHeavySkills = Boolean(lodOptions?.skipRigAnim);
+    const canEvaluateSkill = f.aiPhase !== 'PURSUIT' && !f.combatMove && dist <= 36;
+    const chosenSkill = canEvaluateSkill ? this.chooseBestSkill(f, target, dist) : f.skills[0];
     const engageRange = Math.max(chosenSkill.castRange, f.charDef.preferredRange);
-    const skipHeavySkills = Boolean(lodOptions?.skipParticles);
 
-    if (f.aiPhase !== 'PURSUIT' && !f.combatMove && dist <= Math.max(6.4, chosenSkill.castRange + target.radius * 0.6)) {
+    if (canEvaluateSkill && dist <= Math.max(6.4, chosenSkill.castRange + target.radius * 0.6)) {
       if (this.movementEngine && !f.grounded && f.movement.jumpCount < f.movement.profile.maxJumps && Math.random() < 0.14) {
         this._yawRef.yaw = f.yaw;
         this.movementEngine.executeMovementSkill(f.movement, 'multi_jump', f.pos, this._yawRef, obstacles, {
@@ -937,11 +938,12 @@ export class AIController {
         f.yaw = this._yawRef.yaw;
       }
 
-      if (chosenSkill.slot === 1 || Math.random() < 0.58) {
+      const meleeChance = f.isPlayer ? 0.26 : 0.32;
+      if (chosenSkill.slot === 1 || Math.random() < meleeChance) {
         if (this.tryPickDynamicCombatMove(f, target, dist, combat)) {
           f.aiState = 'ATTACK';
           f.animTimer += dt;
-          if (battlefield && !skipHeavySkills) battlefield.hitTrapOrStructureAt(f.pos, f.attackPower * 0.85, f.team);
+          if (battlefield && !lodOptions?.skipParticles) battlefield.hitTrapOrStructureAt(f.pos, f.attackPower * 0.85, f.team);
           combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 1, strafeInput, allTargets, applyDamageFn, lodOptions);
           return;
         }
@@ -983,15 +985,15 @@ export class AIController {
         (dist > engageRange * 1.05 || f.aiPhase === 'PURSUIT') && !skipHeavySkills,
       );
       f.yaw = this._yawRef.yaw;
-      if (dist > 120 && f.movement.cooldowns[18] <= 0) {
+      if (dist > 140 && f.movement.cooldowns[18] <= 0) {
         this.movementEngine.executeMovementSkill(f.movement, 'world_travel', f.pos, this._yawRef, obstacles, tHint);
       } else if (!skipHeavySkills && dist > 38 && f.movement.cooldowns[19] <= 0 && f.movement.godModeTimer <= 0 && Math.random() < 0.03) {
         this.movementEngine.executeMovementSkill(f.movement, 'god_movement', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 80 && f.movement.grounded && f.movement.cooldowns[0] <= 0) {
+      } else if (!skipHeavySkills && dist > 80 && f.movement.grounded && f.movement.cooldowns[0] <= 0) {
         this.movementEngine.executeMovementSkill(f.movement, 'super_speed', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 20 && f.movement.cooldowns[4] <= 0 && Math.random() < 0.06) {
+      } else if (!skipHeavySkills && dist > 20 && f.movement.cooldowns[4] <= 0 && Math.random() < 0.06) {
         this.movementEngine.executeMovementSkill(f.movement, 'teleport_dash', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 22 && f.movement.cooldowns[15] <= 0 && !f.movement.pursuitActive) {
+      } else if (!skipHeavySkills && dist > 22 && f.movement.cooldowns[15] <= 0 && !f.movement.pursuitActive) {
         this.movementEngine.executeMovementSkill(f.movement, 'hunter_pursuit', f.pos, this._yawRef, obstacles, tHint);
       } else if (!skipHeavySkills && dist > 16 && f.movement.grounded && f.movement.cooldowns[5] <= 0 && Math.random() < 0.065) {
         this.movementEngine.executeMovementSkill(f.movement, 'hyper_slide', f.pos, this._yawRef, obstacles, tHint);

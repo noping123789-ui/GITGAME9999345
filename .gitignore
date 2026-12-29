@@ -6,9 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
-
-# Heavy runtime cache & script-generated assets (keep scripts/ so they can be rebuilt anytime)
+.portal_data/
 .tts_cache/
-AUDIO/
-DIALOGUE/categories/
-public/assets/aistudio/

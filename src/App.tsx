@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  Bell,
   Bot,
   Camera,
   ChevronDown,
@@ -8,20 +10,25 @@ import {
   ChevronRight,
   ChevronUp,
   CircleDot,
+  Clock,
+  Cloud,
   Cpu,
   Crown,
   Download,
-  Factory,
   Flag,
   Flame,
   Grid,
   Heart,
   Map as MapIcon,
+  Maximize2,
+  Megaphone,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   RotateCcw,
   ScrollText,
+  Search,
   Shield,
   Skull,
   Sliders,
@@ -29,6 +36,8 @@ import {
   Square,
   Sun,
   Sword,
+  UserCheck,
+  UserPlus,
   Users,
   Video,
   Volume2,
@@ -37,31 +46,66 @@ import {
   Zap,
 } from 'lucide-react';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
+import { AuthRegistrationModal } from './components/AuthRegistrationModal';
 import { BossCodexModal } from './components/BossCodexModal';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DialogueDirectorModal } from './components/DialogueDirectorModal';
 import { EquipmentDrawer } from './components/EquipmentDrawer';
+import { createFloatingDamageBus, FloatingDamageLayer } from './components/FloatingDamageLayer';
+import { GameLoadingOverlay } from './components/GameLoadingOverlay';
 import { MinimapRadar } from './components/MinimapRadar';
 import { MovementGodModal } from './components/MovementGodModal';
+import { PlayerDeepLinkProfileModal } from './components/OnlinePortalProWidgets';
+import { ActivityFeedPopover, PerformanceSparklineWidget } from './components/PerformanceSparklineWidget';
+import { PortalTitleScreen } from './components/PortalTitleScreen';
+import { OfflineStatusBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { QuestDrawer } from './components/QuestDrawer';
 import { RosterModal } from './components/RosterModal';
 import { ScenarioModal } from './components/ScenarioModal';
 import { SkillLibraryModal } from './components/SkillLibraryModal';
 import { StudioInspectorModal } from './components/StudioInspectorModal';
-import { UpgradeStudioModal } from './components/UpgradeStudioModal';
-import { VideoFactoryShell } from './components/VideoFactoryShell';
+import { BatchExportProgress, UpgradeStudioModal } from './components/UpgradeStudioModal';
+import { ViralSubtitleOverlay } from './components/ViralSubtitleOverlay';
+import { VirtualTouchOverlay } from './components/VirtualTouchOverlay';
+import { MinecraftReflexOverlay } from './components/MinecraftReflexOverlay';
+import { HubTabId, WebGameHubModal } from './components/WebGameHubModal';
 import { DEFAULT_APPEARANCE, INITIAL_INVENTORY, INITIAL_QUESTS } from './data/gameData';
-import { AudioSettings, DEFAULT_AUDIO_SETTINGS } from './engine/AudioTypes';
+import { AudioDebugSnapshot, AudioSettings, DEFAULT_AUDIO_SETTINGS } from './engine/AudioTypes';
+import { backgroundRuntime } from './engine/BackgroundRuntimeEngine';
 import type { DialogueSubtitleItem } from './engine/BattleDialogueDirector';
 import { CHARACTER_DATABASE } from './engine/CharacterDatabase';
+import type { CommentatorLine } from './engine/CommentatorSystem';
 import { getEvolutionTier } from './engine/EvolutionDatabase';
-import { loadRpgSaveState, PlayerRpgSaveState } from './engine/SaveSystem';
+import { loadRpgSaveState, persistRpgSaveState, PlayerRpgSaveState } from './engine/SaveSystem';
 import { GameEngine } from './engine/GameEngine';
 import { BattlefieldMapId } from './engine/MapManager';
+import { DEFAULT_VIDEO_EXPORT_CONFIG, VideoExportConfig, VideoExportStatus } from './engine/VideoExportEngine';
+import { WEB_LOCALE, WebLang } from './platform/i18n';
 import {
-  DEFAULT_VIDEO_EXPORT_CONFIG,
-  type VideoExportConfig,
-  type VideoExportStatus,
-} from './engine/VideoExportEngine';
+  CloudSaveSlotClient,
+  CloudSyncConflictError,
+  PortalApi,
+  PortalBootstrapData,
+  PublicPlayerProfile,
+  SelfPortalUser,
+  setMemorySessionToken,
+} from './platform/onlinePortalClient';
+import { useFullscreenState } from './platform/usePwaAndNetwork';
+import {
+  ACHIEVEMENTS_CATALOG,
+  ActivityLogEntry,
+  applyWebThemeToDom,
+  CareerStatsState,
+  HallOfFameEntry,
+  loadCareerStats,
+  loadHallOfFame,
+  loadWebSettings,
+  PATCH_NOTES,
+  saveCareerStats,
+  saveHallOfFame,
+  saveWebSettings,
+  WebPlatformSettings,
+} from './platform/webPlatformStore';
 import {
   DEFAULT_MOVEMENT_KEYBINDS,
   MOVEMENT_CATEGORIES,
@@ -135,6 +179,10 @@ const INITIAL_HUD: HudSnapshot = {
   fps: 60,
   frameTimeMs: 3.5,
   capacityFps: 285,
+  low1PctFps: 60,
+  frameP99Ms: 4.0,
+  turbo200Fps: false,
+  turboRenderScale: 1.0,
   drawCalls: 0,
   triangles: 0,
   isSoftwareGl: false,
@@ -314,8 +362,7 @@ function GameAppInner() {
     playerImmortal: initialSave.settings.playerImmortal,
     autoBattle: initialSave.settings.autoBattle,
   }));
-  const [floatingDmgs, setFloatingDmgs] = useState<FloatingDamage[]>([]);
-  const pendingFloatingDmgsRef = useRef<FloatingDamage[]>([]);
+  const floatingDmgBus = useMemo(() => createFloatingDamageBus(), []);
   const [speechBubbles, setSpeechBubbles] = useState<SpeechBubble[]>([]);
   const [appearance, setAppearance] = useState<HeroAppearance>(DEFAULT_APPEARANCE);
   const [inventory, setInventory] = useState<InventoryItem[]>(() => {
@@ -343,16 +390,14 @@ function GameAppInner() {
     }
   });
   const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [webglLost, setWebglLost] = useState(false);
-
-  const [factoryMode, setFactoryMode] = useState(false);
-  const [factoryStreamCount, setFactoryStreamCount] = useState(8);
-  const [factoryPaused, setFactoryPaused] = useState(false);
-  const [factoryExportedCount, setFactoryExportedCount] = useState(0);
-  const [factoryCommentatorEnabled, setFactoryCommentatorEnabled] = useState(true);
-  const [factoryVideoCfg, setFactoryVideoCfg] = useState<VideoExportConfig>({
-    ...DEFAULT_VIDEO_EXPORT_CONFIG,
+  const [turbo200Fps, setTurbo200Fps] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('omega_turbo_200fps_v1') === '1';
+    } catch {
+      return false;
+    }
   });
+  const [webglLost, setWebglLost] = useState(false);
 
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -364,6 +409,18 @@ function GameAppInner() {
     detail: string;
   } | null>(null);
   const exportedUrlTimerRef = useRef<number | null>(null);
+  const [batchProgress, setBatchProgress] = useState<BatchExportProgress | null>(null);
+  const batchRunningRef = useRef(false);
+  const batchPausedRef = useRef(false);
+  const batchStopRef = useRef(false);
+  const batchTimerRef = useRef<(() => void) | null>(null);
+  const batchStatsRef = useRef<{ total: number; currentIndex: number; completed: number; failed: number }>({
+    total: 0,
+    currentIndex: 0,
+    completed: 0,
+    failed: 0,
+  });
+  const [reflexOpen, setReflexOpen] = useState(false);
 
   const [openModal, setOpenModal] = useState<
     | 'none'
@@ -379,12 +436,40 @@ function GameAppInner() {
     | 'bosses'
     | 'scenarios'
     | 'studio'
+    | 'hub'
   >('none');
+  const [webSettings, setWebSettings] = useState<WebPlatformSettings>(() => loadWebSettings());
+  const [titleScreenOpen, setTitleScreenOpen] = useState<boolean>(true);
+  const [engineBootState, setEngineBootState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [bootProgress, setBootProgress] = useState<{ pct: number; stage: string }>({ pct: 0, stage: '' });
+  const [bootError, setBootError] = useState<string | null>(null);
+  const bootCancelRef = useRef(false);
+  const pendingHubTabRef = useRef<HubTabId | null>(null);
+  const [hubInitialTab, setHubInitialTab] = useState<HubTabId>('overview');
+  const [career, setCareer] = useState<CareerStatsState>(() => {
+    const loaded = loadCareerStats();
+    const bumped = { ...loaded, sessionsCount: loaded.sessionsCount + 1 };
+    saveCareerStats(bumped);
+    return bumped;
+  });
+  const [hallOfFame, setHallOfFame] = useState<HallOfFameEntry[]>(() => loadHallOfFame());
+  const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>([]);
+  const [activityFeedOpen, setActivityFeedOpen] = useState(false);
+  const [fpsHistory, setFpsHistory] = useState<number[]>([]);
+  const [fpsHistoryMs, setFpsHistoryMs] = useState<number[]>([]);
+  const [ariaAnnouncement, setAriaAnnouncement] = useState('');
+  const { isFullscreen, toggleFullscreen } = useFullscreenState();
+  const webT = WEB_LOCALE[webSettings.language];
+
   const [battleSub, setBattleSub] = useState<DialogueSubtitleItem | null>(null);
+  const [commentatorLine, setCommentatorLine] = useState<CommentatorLine | null>(null);
+  const [liveVideoConfig, setLiveVideoConfig] = useState<VideoExportConfig>(DEFAULT_VIDEO_EXPORT_CONFIG);
   const [rpgSave, setRpgSave] = useState<PlayerRpgSaveState>(() => initialSave);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(
     initialSave.settings.audioSettings || DEFAULT_AUDIO_SETTINGS,
   );
+  const [audioDebugEnabled, setAudioDebugEnabled] = useState(false);
+  const [audioDebugSnap, setAudioDebugSnap] = useState<AudioDebugSnapshot | null>(null);
   const [movementKeybinds, setMovementKeybinds] = useState<MovementKeybinds>(
     initialSave.settings.movementKeybinds || {
       ...DEFAULT_MOVEMENT_KEYBINDS,
@@ -394,9 +479,332 @@ function GameAppInner() {
   const [sceneNodes, setSceneNodes] = useState<SceneNodeSummary[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
+  // Online Portal, Auth, Cloud Save Queue, Command Palette & Safety States
+  const [currentUser, setCurrentUser] = useState<SelfPortalUser | null>(null);
+  const [cloudSaveSlot, setCloudSaveSlot] = useState<CloudSaveSlotClient | null>(null);
+  const [portalBootstrap, setPortalBootstrap] = useState<PortalBootstrapData | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'register' | 'login' | 'profile'>('register');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [deepLinkProfile, setDeepLinkProfile] = useState<PublicPlayerProfile | null>(null);
+  const [pageVisible, setPageVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : !document.hidden,
+  );
+  const [referralFromUrl] = useState<string>(() => {
+    try {
+      const ref = new URLSearchParams(window.location.search).get('ref') || '';
+      return /^[a-zA-Z0-9_]{3,20}$/.test(ref) ? ref : '';
+    } catch {
+      return '';
+    }
+  });
+  const [playtimeBannerMinutes, setPlaytimeBannerMinutes] = useState<number | null>(null);
+  const [afkOverlayVisible, setAfkOverlayVisible] = useState(false);
+  const lastInteractionRef = useRef<number>(Date.now());
+  const sessionStartRef = useRef<number>(Date.now());
+  const lastBreakPromptRef = useRef<number>(0);
+  const lastAutoCloudSyncRef = useRef<number>(0);
+  const frameTimeSamplesRef = useRef<number[]>([]);
+  const hudRefreshHzRef = useRef<number>(webSettings.hudRefreshHz);
+  const lastHudUiCommitRef = useRef<number>(0);
+  const showPerfGraphRef = useRef<boolean>(webSettings.showPerfGraph);
+  const hudRef = useRef(hud);
+  const rpgSaveRef = useRef(rpgSave);
+  const pendingPlaySecondsRef = useRef<number>(0);
+  hudRef.current = hud;
+  rpgSaveRef.current = rpgSave;
+  showPerfGraphRef.current = webSettings.showPerfGraph;
+
+  const pushActivity = useCallback((kind: ActivityLogEntry['kind'], message: string) => {
+    setActivityLog((prev) => [
+      { id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, at: Date.now(), kind, message },
+      ...prev.slice(0, 24),
+    ]);
   }, []);
+
+  const showToast = useCallback(
+    (msg: string) => {
+      setToastMsg(msg);
+      setAriaAnnouncement(msg);
+      pushActivity('system', msg);
+    },
+    [pushActivity],
+  );
+
+  const updateWebSettings = useCallback((patch: Partial<WebPlatformSettings>) => {
+    setWebSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveWebSettings(next);
+      applyWebThemeToDom(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    applyWebThemeToDom(webSettings);
+    let canonical = document.querySelector('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonical);
+    }
+    canonical.setAttribute('href', window.location.origin + window.location.pathname);
+  }, [webSettings]);
+
+  const refreshPortalBootstrap = useCallback(async () => {
+    try {
+      const boot = await PortalApi.getBootstrap();
+      setPortalBootstrap(boot);
+    } catch {
+      // Offline or local-only mode gracefully skips
+    }
+  }, []);
+
+  const openAuthModal = useCallback((mode: 'register' | 'login' | 'profile') => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
+
+  const applyCloudSaveToClient = useCallback(
+    (slot: CloudSaveSlotClient) => {
+      try {
+        const persisted = persistRpgSaveState(slot.rpgSave as unknown as PlayerRpgSaveState);
+        setRpgSave(persisted);
+        engineRef.current?.switchCharacter(persisted.activeCharacterId);
+        engineRef.current?.setGraphicsQuality(persisted.settings.quality);
+        engineRef.current?.setTimeOfDay(persisted.settings.timeOfDay);
+        engineRef.current?.setAutoBattle(persisted.settings.autoBattle);
+        engineRef.current?.setPlayerImmortal(persisted.settings.playerImmortal);
+        setQuality(persisted.settings.quality);
+        setTimeOfDay(persisted.settings.timeOfDay);
+        showToast('Đã đồng bộ & áp dụng Cloud Save mới nhất vào game!');
+      } catch {
+        showToast('Không thể áp dụng gói Cloud Save này.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleToggleTurbo200 = useCallback(() => {
+    const next = !turbo200Fps;
+    setTurbo200Fps(next);
+    try {
+      window.localStorage.setItem('omega_turbo_200fps_v1', next ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    engineRef.current?.setTurbo200Fps(next);
+    showToast(
+      next
+        ? 'Đã bật Turbo 200 FPS: Render trực tiếp + bộ điều tốc khung hình <5ms!'
+        : 'Đã tắt Turbo 200 FPS: Khôi phục đầy đủ hiệu ứng Bloom & bóng gốc.',
+    );
+  }, [turbo200Fps, showToast]);
+
+  useEffect(() => {
+    hudRefreshHzRef.current = webSettings.hudRefreshHz;
+  }, [webSettings.hudRefreshHz]);
+
+  // Smart Background Power Saver (Reduces React UI churn & playtime counter while tab hidden)
+  useEffect(() => {
+    const onVis = () => {
+      setPageVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // Poll 3D Audio Debug Snapshot strictly ONLY when Audio Debug Mode is opted into (0 overhead in default play)
+  useEffect(() => {
+    if (!audioDebugEnabled) {
+      setAudioDebugSnap(null);
+      return;
+    }
+    const updateSnap = () => {
+      const eng = engineRef.current;
+      if (eng && eng.isAudioDebugEnabled()) {
+        setAudioDebugSnap(eng.getAudioDebugSnapshot());
+      }
+    };
+    updateSnap();
+    const timer = window.setInterval(updateSnap, 250);
+    return () => window.clearInterval(timer);
+  }, [audioDebugEnabled]);
+
+  // Hydrate Online Portal Bootstrap, Existing Session & ?player=@handle Deep Link on Mount
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const playerParam = new URLSearchParams(window.location.search).get('player')?.replace(/^@/, '') || '';
+        const [boot, me, linked] = await Promise.all([
+          PortalApi.getBootstrap().catch(() => null),
+          PortalApi.getMe().catch(() => null),
+          /^[a-zA-Z0-9_]{3,20}$/.test(playerParam)
+            ? PortalApi.getPlayerByHandle(playerParam).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (!alive) return;
+        if (boot) setPortalBootstrap(boot);
+        if (me?.user) {
+          setCurrentUser(me.user);
+          setCloudSaveSlot(me.saveSlot);
+        }
+        if (linked?.player) {
+          setTitleScreenOpen(false);
+          setDeepLinkProfile(linked.player);
+        }
+      } catch {
+        // Ignore offline boot
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Offline-to-Online Auto Sync Queue & Optimistic Revision Cloud Backup
+  useEffect(() => {
+    if (!currentUser || !pageVisible) return;
+    const now = Date.now();
+    if (now - lastAutoCloudSyncRef.current < 25_000) return;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!webSettings.pendingCloudSync) {
+        updateWebSettings({ pendingCloudSync: true });
+      }
+      return;
+    }
+
+    lastAutoCloudSyncRef.current = now;
+    void PortalApi.syncSave(rpgSave, career, { expectedRevision: cloudSaveSlot?.revision })
+      .then((res) => {
+        setCloudSaveSlot(res.saveSlot);
+        if (webSettings.pendingCloudSync) {
+          updateWebSettings({ pendingCloudSync: false });
+        }
+      })
+      .catch((err) => {
+        if (err instanceof CloudSyncConflictError) {
+          setCloudSaveSlot(err.serverSlot);
+          showToast(
+            `Cloud Save có phiên bản mới hơn (#${err.serverRevision}) từ thiết bị khác — mở Hồ Sơ để xử lý!`,
+          );
+          return;
+        }
+        if (!webSettings.pendingCloudSync) {
+          updateWebSettings({ pendingCloudSync: true });
+        }
+      });
+  }, [
+    currentUser,
+    pageVisible,
+    cloudSaveSlot?.revision,
+    rpgSave,
+    career,
+    webSettings.pendingCloudSync,
+    updateWebSettings,
+    showToast,
+  ]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (!currentUser) return;
+      void refreshPortalBootstrap();
+      if (!webSettings.pendingCloudSync) return;
+      void PortalApi.syncSave(rpgSave, career, { expectedRevision: cloudSaveSlot?.revision })
+        .then((res) => {
+          setCloudSaveSlot(res.saveSlot);
+          updateWebSettings({ pendingCloudSync: false });
+          showToast('Đã có mạng trở lại — tự động đồng bộ Cloud Save thành công!');
+        })
+        .catch((err) => {
+          if (err instanceof CloudSyncConflictError) {
+            setCloudSaveSlot(err.serverSlot);
+          }
+        });
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [
+    currentUser,
+    cloudSaveSlot?.revision,
+    rpgSave,
+    career,
+    hud.characterName,
+    hud.mapName,
+    hud.speedKmh,
+    webSettings.pendingCloudSync,
+    updateWebSettings,
+    refreshPortalBootstrap,
+    showToast,
+  ]);
+
+  // Healthy Playtime Reminder & AFK Screen-Saver Guard
+  useEffect(() => {
+    const bumpInteraction = () => {
+      lastInteractionRef.current = Date.now();
+    };
+    window.addEventListener('mousemove', bumpInteraction, { passive: true });
+    window.addEventListener('keydown', bumpInteraction, { passive: true });
+    window.addEventListener('pointerdown', bumpInteraction, { passive: true });
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      if (
+        !titleScreenOpen &&
+        webSettings.playtimeReminderMinutes > 0 &&
+        webSettings.notifications.breakReminder
+      ) {
+        const elapsedMin = Math.floor((now - sessionStartRef.current) / 60_000);
+        if (
+          elapsedMin >= webSettings.playtimeReminderMinutes &&
+          elapsedMin - lastBreakPromptRef.current >= webSettings.playtimeReminderMinutes
+        ) {
+          lastBreakPromptRef.current = elapsedMin;
+          setPlaytimeBannerMinutes(elapsedMin);
+        }
+      }
+      if (
+        !titleScreenOpen &&
+        openModal === 'none' &&
+        !authModalOpen &&
+        !commandPaletteOpen &&
+        webSettings.afkGuardMinutes > 0
+      ) {
+        const idleMs = now - lastInteractionRef.current;
+        if (idleMs >= webSettings.afkGuardMinutes * 60_000) {
+          setAfkOverlayVisible(true);
+        }
+      }
+    }, 15_000);
+    return () => {
+      window.removeEventListener('mousemove', bumpInteraction);
+      window.removeEventListener('keydown', bumpInteraction);
+      window.removeEventListener('pointerdown', bumpInteraction);
+      window.clearInterval(id);
+    };
+  }, [
+    titleScreenOpen,
+    openModal,
+    authModalOpen,
+    commandPaletteOpen,
+    webSettings.playtimeReminderMinutes,
+    webSettings.afkGuardMinutes,
+    webSettings.notifications.breakReminder,
+  ]);
+
+  // Live Browser Document Title Updater
+  useEffect(() => {
+    if (engineBootState === 'loading') {
+      document.title = `[Đang tải ${Math.round(bootProgress.pct)}%] Omega Realm 3D`;
+    } else if (recording) {
+      document.title = `[REC ${recordSeconds}s] ${hud.characterName} — Omega Realm 3D`;
+    } else if (titleScreenOpen || engineBootState !== 'ready') {
+      document.title = 'Omega Realm 3D — Đại Chiến Thần Thoại 3D WebGL';
+    } else {
+      document.title = `${hud.characterName} Lv.${hud.level} · ${hud.mapName} — Omega Realm 3D`;
+    }
+  }, [engineBootState, bootProgress.pct, recording, recordSeconds, titleScreenOpen, hud.characterName, hud.level, hud.mapName]);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -404,75 +812,273 @@ function GameAppInner() {
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
-  useEffect(() => {
-    const mount = mountRef.current;
-    if (!mount) return;
-
-    const engine = new GameEngine(mount, DEFAULT_APPEARANCE, {
-      onHudUpdate: (snapshot) => {
-        setHud(snapshot);
-        if (snapshot.quality) {
-          setQuality((prev) => (prev === snapshot.quality ? prev : snapshot.quality!));
+  const startGameBoot = useCallback(
+    async (afterTab?: HubTabId) => {
+      if (engineBootState === 'ready' && engineRef.current) {
+        engineRef.current.unlockAudio();
+        setTitleScreenOpen(false);
+        if (afterTab) {
+          setHubInitialTab(afterTab);
+          setOpenModal('hub');
         }
-      },
-      onFloatingDamage: (dmg) => {
-        if (!/^[+-]?[\d.,]+$/.test(String(dmg.amount).trim())) return;
-        const q = pendingFloatingDmgsRef.current;
-        if (q.length >= 28) q.shift();
-        q.push(dmg);
-      },
-      onSpeechBubbles: () => setSpeechBubbles([]),
-      onEnemyDefeated: (kind, xp, gold, name) => {
-        showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
-        setRpgSave({ ...engine.getRpgSaveState() });
-        setQuests((prev) =>
-          prev.map((q) => {
-            if (q.completed || q.targetType !== kind) return q;
-            const nextCur = Math.min(q.required, q.current + 1);
-            return {
-              ...q,
-              current: nextCur,
-              completed: nextCur >= q.required,
-            };
-          }),
+        return;
+      }
+      if (engineBootState === 'loading') {
+        pendingHubTabRef.current = afterTab ?? null;
+        return;
+      }
+
+      const mount = mountRef.current;
+      if (!mount) return;
+
+      pendingHubTabRef.current = afterTab ?? null;
+      bootCancelRef.current = false;
+      setTitleScreenOpen(false);
+      setBootError(null);
+      setBootProgress({ pct: 2, stage: 'Đang chuẩn bị khởi tạo chiến trường...' });
+      setEngineBootState('loading');
+
+      if (engineRef.current) {
+        engineRef.current.dispose();
+        engineRef.current = null;
+      }
+
+      const engine = new GameEngine(
+        mount,
+        DEFAULT_APPEARANCE,
+        {
+          onHudUpdate: (snapshot) => {
+            if (showPerfGraphRef.current) {
+              const ft =
+                typeof snapshot.frameTimeMs === 'number' && snapshot.frameTimeMs > 0
+                  ? snapshot.frameTimeMs
+                  : snapshot.fps > 0
+                    ? 1000 / snapshot.fps
+                    : 16.7;
+              const samples = frameTimeSamplesRef.current;
+              samples.push(ft);
+              if (samples.length > 120) {
+                samples.shift();
+              }
+            }
+            const nowMs = performance.now();
+            const targetHz = document.hidden ? 4 : hudRefreshHzRef.current;
+            const minIntervalMs = targetHz >= 60 ? 0 : 1000 / targetHz;
+            if (minIntervalMs > 0 && nowMs - lastHudUiCommitRef.current < minIntervalMs) {
+              return;
+            }
+            lastHudUiCommitRef.current = nowMs;
+            setHud(snapshot);
+            if (snapshot.quality) {
+              setQuality((prev) => (prev === snapshot.quality ? prev : snapshot.quality!));
+            }
+          },
+          onFloatingDamage: (dmg) => {
+            if (!/^[+-]?[\d.,]+$/.test(String(dmg.amount).trim())) return;
+            floatingDmgBus.push(dmg);
+          },
+          onSpeechBubbles: () => setSpeechBubbles([]),
+          onEnemyDefeated: (kind, xp, gold, name) => {
+            showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
+            setRpgSave({ ...engine.getRpgSaveState() });
+            setCareer((prev) => ({
+              ...prev,
+              killsMonsters: prev.killsMonsters + 1,
+              killsBosses: kind === 'boss' ? prev.killsBosses + 1 : prev.killsBosses,
+            }));
+            setQuests((prev) =>
+              prev.map((q) => {
+                if (q.completed || q.targetType !== kind) return q;
+                const nextCur = Math.min(q.required, q.current + 1);
+                return {
+                  ...q,
+                  current: nextCur,
+                  completed: nextCur >= q.required,
+                };
+              }),
+            );
+          },
+          onToast: (msg) => showToast(msg),
+          onWebGLContextLost: (lost) => setWebglLost(lost),
+          onAudioDebugChange: (enabled) => setAudioDebugEnabled(enabled),
+        },
+        { deferInit: true },
+      );
+
+      engineRef.current = engine;
+      engine.setOnBattleDialogueSubtitle((sub) => setBattleSub(sub));
+      engine.setOnCommentatorLine((line) => setCommentatorLine(line));
+      setLiveVideoConfig(engine.getVideoConfig());
+      engine.subscribeVideoConfig((cfg) => setLiveVideoConfig(cfg));
+      // Unlock WebAudio synchronously inside the Start button click gesture BEFORE any await!
+      if (!muted) {
+        try {
+          engine.unlockAudio();
+        } catch {
+          // Non-fatal fallback; will retry after boot and on next interaction
+        }
+      }
+
+      try {
+        const ok = await engine.bootAsync(
+          (progress) => {
+            if (!bootCancelRef.current) {
+              setBootProgress(progress);
+            }
+          },
+          () => bootCancelRef.current,
         );
-      },
-      onToast: (msg) => showToast(msg),
-      onWebGLContextLost: (lost) => setWebglLost(lost),
-    });
 
-    engineRef.current = engine;
-    engine.setOnBattleDialogueSubtitle((sub) => setBattleSub(sub));
-    setRpgSave({ ...engine.getRpgSaveState() });
-    setSceneNodes(engine.getSceneSummary());
+        if (!ok || bootCancelRef.current) {
+          if (engineRef.current === engine) {
+            engine.dispose();
+            engineRef.current = null;
+          }
+          return;
+        }
 
+        if (!muted) {
+          engine.unlockAudio();
+        }
+
+        // Hydrate Deep-Link URL parameters (?map=...&hero=...&seed=...&quality=...&turbo=1) safely
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const qParam = params.get('quality') as GraphicsQuality | null;
+          if (qParam && ['low', 'medium', 'high', 'ultra', 'cinematic'].includes(qParam)) {
+            engine.setGraphicsQuality(qParam);
+            setQuality(qParam);
+          }
+          const turboParam = params.get('turbo');
+          const savedTurbo = window.localStorage.getItem('omega_turbo_200fps_v1') === '1';
+          if (turboParam === '1' || (turboParam !== '0' && savedTurbo)) {
+            engine.setTurbo200Fps(true);
+            setTurbo200Fps(true);
+          }
+          const mapParam = params.get('map') as BattlefieldMapId | null;
+          if (mapParam) {
+            engine.switchMap(mapParam);
+          }
+          const heroParam = params.get('hero');
+          if (heroParam && CHARACTER_DATABASE.some((c) => c.id === heroParam)) {
+            engine.switchCharacter(heroParam);
+          }
+          const seedParam = Number(params.get('seed'));
+          if (Number.isFinite(seedParam) && seedParam > 0) {
+            engine.regenerateWorld(seedParam);
+          }
+        } catch {
+          // Ignore malformed deep-link params
+        }
+
+        setRpgSave({ ...engine.getRpgSaveState() });
+        setSceneNodes(engine.getSceneSummary());
+        setBootProgress({ pct: 100, stage: 'Sẵn sàng vào chiến trường!' });
+
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 220);
+        });
+        if (bootCancelRef.current) return;
+
+        setEngineBootState('ready');
+        const nextTab = pendingHubTabRef.current;
+        pendingHubTabRef.current = null;
+        if (nextTab) {
+          setHubInitialTab(nextTab);
+          setOpenModal('hub');
+        }
+      } catch (err) {
+        console.error('[GameEngine] Deferred boot failed:', err);
+        if (engineRef.current === engine) {
+          engine.dispose();
+          engineRef.current = null;
+        }
+        setBootError(
+          err instanceof Error
+            ? err.message
+            : 'Trình duyệt không thể khởi tạo ngữ cảnh WebGL2.',
+        );
+        setEngineBootState('error');
+      }
+    },
+    [engineBootState, muted, showToast],
+  );
+
+  // Dispose WebGL engine only on unmount — never auto-boot on initial F5 load
+  useEffect(() => {
     return () => {
-      engine.dispose();
+      bootCancelRef.current = true;
+      engineRef.current?.dispose();
       engineRef.current = null;
     };
-  }, [showToast]);
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      const pending = pendingFloatingDmgsRef.current;
-      const now = performance.now();
-      if (pending.length > 0) {
-        const batch = pending.splice(0, pending.length);
-        setFloatingDmgs((prev) => {
-          const alive = prev.filter((d) => now - d.createdAt < 900);
-          const merged = alive.concat(batch);
-          return merged.length > 28 ? merged.slice(merged.length - 28) : merged;
-        });
-      } else {
-        setFloatingDmgs((prev) => {
-          if (prev.length === 0) return prev;
-          const next = prev.filter((d) => now - d.createdAt < 900);
-          return next.length === prev.length ? prev : next;
-        });
-      }
-    }, 55);
-    return () => window.clearInterval(id);
   }, []);
+
+  // Career stats playtime, FPS sparkline & achievement unlock watcher (ref-backed, zero per-second churn)
+  useEffect(() => {
+    const flushCareer = (forceSave: boolean) => {
+      const snap = hudRef.current;
+      const saveSnap = rpgSaveRef.current;
+      const addSec = pendingPlaySecondsRef.current;
+      pendingPlaySecondsRef.current = 0;
+      setCareer((prev) => {
+        const hasNewMap = !prev.mapsVisited.includes(snap.mapId);
+        const hasNewHero = !prev.heroesPlayed.includes(snap.characterId);
+        const hasNewLvl = snap.level > prev.highestLevel;
+        const hasNewSpeed = snap.speedKmh > prev.highestSpeedKmh;
+        if (!forceSave && addSec === 0 && !hasNewMap && !hasNewHero && !hasNewLvl && !hasNewSpeed) {
+          return prev;
+        }
+        const next: CareerStatsState = {
+          ...prev,
+          totalPlaySeconds: prev.totalPlaySeconds + addSec,
+          highestLevel: Math.max(prev.highestLevel, snap.level),
+          highestSpeedKmh: Math.max(prev.highestSpeedKmh, snap.speedKmh),
+          mapsVisited: hasNewMap ? [...prev.mapsVisited, snap.mapId] : prev.mapsVisited,
+          heroesPlayed: hasNewHero ? [...prev.heroesPlayed, snap.characterId] : prev.heroesPlayed,
+        };
+        const newlyUnlocked: string[] = [];
+        for (const ach of ACHIEVEMENTS_CATALOG) {
+          if (next.unlockedAchievementIds.includes(ach.id)) continue;
+          const p = ach.progress(next, saveSnap);
+          if (p.cur >= p.target) newlyUnlocked.push(ach.id);
+        }
+        if (newlyUnlocked.length > 0) {
+          next.unlockedAchievementIds = [...next.unlockedAchievementIds, ...newlyUnlocked];
+          const first = ACHIEVEMENTS_CATALOG.find((a) => a.id === newlyUnlocked[0]);
+          if (first) showToast(`Mở khóa Thành Tựu: ${first.titleVi} (${first.rewardTitle})!`);
+        }
+        if (forceSave || newlyUnlocked.length > 0 || hasNewMap || hasNewHero) {
+          saveCareerStats(next);
+        }
+        return next;
+      });
+    };
+
+    const id = window.setInterval(() => {
+      if (!pageVisible) return;
+      if (showPerfGraphRef.current) {
+        setFpsHistory((prev) => [...prev.slice(-31), hudRef.current.fps]);
+        if (frameTimeSamplesRef.current.length > 0) {
+          setFpsHistoryMs([...frameTimeSamplesRef.current]);
+        }
+      }
+      if (titleScreenOpen || engineBootState !== 'ready') return;
+      pendingPlaySecondsRef.current += 1;
+      if (pendingPlaySecondsRef.current >= 15) {
+        flushCareer(true);
+      }
+    }, 1000);
+    const onUnload = () => {
+      if (pendingPlaySecondsRef.current > 0) flushCareer(true);
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [pageVisible, showToast, titleScreenOpen, engineBootState]);
+
+  // Floating damage updates now bypass root React state via FloatingDamageLayer.
 
   useEffect(() => {
     if (!recording) return;
@@ -485,20 +1091,53 @@ function GameAppInner() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (afkOverlayVisible) {
+          setAfkOverlayVisible(false);
+          return;
+        }
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+          return;
+        }
+        if (authModalOpen) {
+          setAuthModalOpen(false);
+          return;
+        }
+        if (openModal !== 'none') {
+          setOpenModal('none');
+          return;
+        }
+        setActivityFeedOpen(false);
+        return;
+      }
+      if (commandPaletteOpen || authModalOpen) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
       if (e.code === 'KeyH') {
         setDockCollapsed((prev) => !prev);
       } else if (e.code === 'KeyK') {
         setOpenModal((m) => (m === 'skills' ? 'none' : 'skills'));
       } else if (e.code === 'KeyL') {
         setOpenModal((m) => (m === 'movement' ? 'none' : 'movement'));
-      } else if (e.code === 'Escape') {
-        setOpenModal('none');
+      } else if (e.code === 'F1' || e.code === 'F2') {
+        e.preventDefault();
+        setHubInitialTab(e.code === 'F1' ? 'controls' : 'overview');
+        setOpenModal((m) => (m === 'hub' ? 'none' : 'hub'));
+      } else if (e.code === 'F11') {
+        e.preventDefault();
+        void toggleFullscreen();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [toggleFullscreen, afkOverlayVisible, commandPaletteOpen, authModalOpen, openModal]);
 
   useEffect(() => {
     const engine = engineRef.current;
@@ -519,148 +1158,133 @@ function GameAppInner() {
     engine.setEquipmentStats(bonusAtk, bonusHp);
   }, [inventory]);
 
+  const triggerAutoDownloadBlob = useCallback((blob: Blob, filename: string, promptRevoke: boolean) => {
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      backgroundRuntime.scheduleTimeout(() => {
+        if (a.parentNode) a.parentNode.removeChild(a);
+      }, 1500);
+    } catch {
+      // Manual download banner remains available for single-clip mode
+    }
+    if (promptRevoke) {
+      backgroundRuntime.scheduleTimeout(() => URL.revokeObjectURL(url), 2500);
+    }
+    return url;
+  }, []);
+
+  const saveBlobDirectOrDownload = useCallback(
+    async (blob: Blob, filename: string, promptRevoke: boolean): Promise<{ savedDirect: boolean; url: string | null }> => {
+      if (backgroundRuntime.hasOutputDirectory()) {
+        const wrote = await backgroundRuntime.tryWriteBlobToDirectory(blob, filename);
+        if (wrote) {
+          return { savedDirect: true, url: null };
+        }
+      }
+      const url = triggerAutoDownloadBlob(blob, filename, promptRevoke);
+      backgroundRuntime.notifyFallbackDownload();
+      return { savedDirect: false, url };
+    },
+    [triggerAutoDownloadBlob],
+  );
+
+  const handleStopBatch = useCallback(() => {
+    batchStopRef.current = true;
+    batchPausedRef.current = false;
+    batchRunningRef.current = false;
+    if (batchTimerRef.current) {
+      batchTimerRef.current();
+      batchTimerRef.current = null;
+    }
+    engineRef.current?.getUpgradeStudioApi().stopSyncedRecording();
+    backgroundRuntime.setExportActive(false);
+    setRecording(false);
+    setVideoProgress(null);
+    setBatchProgress(null);
+    showToast('Đã dừng hàng đợi kết xuất hàng loạt!');
+  }, [showToast]);
+
+  const handlePauseResumeBatch = useCallback(() => {
+    if (!batchRunningRef.current) return;
+    batchPausedRef.current = !batchPausedRef.current;
+    const paused = batchPausedRef.current;
+    setBatchProgress((prev) => (prev ? { ...prev, paused } : prev));
+    showToast(paused ? 'Sẽ tạm dừng sau khi clip hiện tại hoàn tất...' : 'Đã tiếp tục hàng đợi kết xuất!');
+  }, [showToast]);
+
   const handleToggleRecord = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
     const api = engine.getUpgradeStudioApi();
+    backgroundRuntime.unlockKeepAliveFromGesture();
 
-    if (recording) {
-      api.stopSyncedRecording();
-      setRecording(false);
-      setVideoProgress(null);
+    if (recording || batchRunningRef.current) {
+      if (batchRunningRef.current) {
+        handleStopBatch();
+      } else {
+        api.stopSyncedRecording();
+        backgroundRuntime.setExportActive(false);
+        setRecording(false);
+        setVideoProgress(null);
+      }
       return;
     }
 
-    const triggerBlobDownload = (blob: Blob, filename: string, status: VideoExportStatus) => {
-      if (exportedUrlTimerRef.current !== null) {
-        window.clearTimeout(exportedUrlTimerRef.current);
-        exportedUrlTimerRef.current = null;
-      }
-      setExportedVideo((prev) => {
-        if (prev?.url) URL.revokeObjectURL(prev.url);
-        return null;
-      });
-      const url = URL.createObjectURL(blob);
-      const modeNote =
-        status.modeUsed === 'offline_webcodecs'
-          ? `${status.framesEncoded} frames · ${status.targetFps} FPS`
-          : `${status.durationSec}s · ${status.targetFps} FPS`;
-      setExportedVideo({
-        url,
-        filename,
-        sizeMb: status.estimatedSizeMb,
-        detail: modeNote,
-      });
-      window.setTimeout(() => {
-        try {
-          const a = document.createElement('a');
-          a.style.display = 'none';
-          a.href = url;
-          a.download = filename;
-          a.rel = 'noopener';
-          document.body.appendChild(a);
-          a.click();
-          window.setTimeout(() => {
-            if (a.parentNode) a.parentNode.removeChild(a);
-          }, 1500);
-        } catch {
-          // Manual download banner remains visible below
-        }
-      }, 60);
-      exportedUrlTimerRef.current = window.setTimeout(() => {
-        URL.revokeObjectURL(url);
-        setExportedVideo((prev) => (prev?.url === url ? null : prev));
-        exportedUrlTimerRef.current = null;
-      }, 180_000);
-      const batchNote =
-        status.batchTotal && status.batchTotal > 1 ? ` [Clip ${status.batchIndex}/${status.batchTotal}]` : '';
-      showToast(
-        `Đã xuất${batchNote} ${filename} (${status.estimatedSizeMb} MB · ${modeNote})! Nếu chưa tự tải, bấm nút "Tải xuống ngay"!`,
-      );
-    };
+    const cfg = api.getVideoConfig();
+    const totalBatch = Math.min(10000, Math.max(1, Math.round(cfg.batchCount || 1)));
+    const isBatch = totalBatch > 1;
 
-    const started = api.startSyncedRecording({
-      onProgress: (status) => {
-        setVideoProgress(status);
-      },
-      onFinished: (blob, filename, status) => {
-        setRecording(false);
-        setVideoProgress(null);
-        if (blob.size > 0) triggerBlobDownload(blob, filename, status);
-      },
-      onError: (msg) => {
-        setRecording(false);
-        setVideoProgress(null);
-        showToast(msg);
-      },
-    });
-
-    if (started) {
-      setRecording(true);
-      const st = api.getVideoStatus();
-      setVideoProgress(st);
-      if (st.modeUsed === 'offline_webcodecs') {
-        showToast(
-          `Đang kết xuất Offline (${st.resolutionLabel} · ${st.targetFps}fps · WebCodecs) — Vui lòng chờ hoàn tất!`,
-        );
-      } else {
-        showToast(
-          `Đang quay dự phòng MediaRecorder (${st.resolutionLabel} · ${st.targetFps}fps · ${st.audioTracks} audio track) — Nhấn Dừng để lưu!`,
-        );
-      }
-    }
-  }, [recording, showToast]);
-
-  const handleStartBatchExport = useCallback(
-    (clipCount: number) => {
-      const engine = engineRef.current;
-      if (!engine || recording) return;
-      const api = engine.getUpgradeStudioApi();
-      const started = api.startBatchRecording(clipCount, {
-        onProgress: (status) => {
-          setVideoProgress(status);
-        },
+    if (!isBatch) {
+      const started = api.startSyncedRecording({
+        batchClipIndex: 1,
+        batchTotal: 1,
+        onProgress: (status) => setVideoProgress(status),
         onFinished: (blob, filename, status) => {
+          setRecording(false);
+          setVideoProgress(null);
           if (blob.size > 0) {
-            if (exportedUrlTimerRef.current !== null) {
-              window.clearTimeout(exportedUrlTimerRef.current);
-              exportedUrlTimerRef.current = null;
-            }
-            setExportedVideo((prev) => {
-              if (prev?.url) URL.revokeObjectURL(prev.url);
-              return null;
-            });
-            const url = URL.createObjectURL(blob);
-            const modeNote = `${status.framesEncoded} frames · ${status.targetFps} FPS`;
-            setExportedVideo({ url, filename, sizeMb: status.estimatedSizeMb, detail: modeNote });
-            window.setTimeout(() => {
-              try {
-                const a = document.createElement('a');
-                a.style.display = 'none';
-                a.href = url;
-                a.download = filename;
-                a.rel = 'noopener';
-                document.body.appendChild(a);
-                a.click();
-                window.setTimeout(() => {
-                  if (a.parentNode) a.parentNode.removeChild(a);
-                }, 1500);
-              } catch {
-                // Manual download banner remains visible
+            void (async () => {
+              if (exportedUrlTimerRef.current !== null) {
+                window.clearTimeout(exportedUrlTimerRef.current);
+                exportedUrlTimerRef.current = null;
               }
-            }, 60);
-            exportedUrlTimerRef.current = window.setTimeout(() => {
-              URL.revokeObjectURL(url);
-              setExportedVideo((prev) => (prev?.url === url ? null : prev));
-              exportedUrlTimerRef.current = null;
-            }, 180_000);
-            setFactoryExportedCount((c) => c + 1);
-            showToast(`Nhà máy Video [${status.batchIndex}/${status.batchTotal}]: đã xuất ${filename} (${status.estimatedSizeMb} MB)!`);
-          }
-          const hasMore = Boolean(status.batchIndex && status.batchTotal && status.batchIndex < status.batchTotal);
-          if (!hasMore) {
-            setRecording(false);
-            setVideoProgress(null);
+              setExportedVideo((prev) => {
+                if (prev?.url) URL.revokeObjectURL(prev.url);
+                return null;
+              });
+              const { savedDirect, url } = await saveBlobDirectOrDownload(blob, filename, false);
+              const modeNote = `${status.framesEncoded} frames · ${status.targetFps} FPS`;
+              if (url) {
+                setExportedVideo({
+                  url,
+                  filename,
+                  sizeMb: status.estimatedSizeMb,
+                  detail: modeNote,
+                });
+                exportedUrlTimerRef.current = window.setTimeout(() => {
+                  URL.revokeObjectURL(url);
+                  setExportedVideo((prev) => (prev?.url === url ? null : prev));
+                  exportedUrlTimerRef.current = null;
+                }, 180_000);
+              }
+              setCareer((prev) => {
+                const next = { ...prev, videosExported: prev.videosExported + 1 };
+                saveCareerStats(next);
+                return next;
+              });
+              showToast(
+                savedDirect
+                  ? `Đã ghi thẳng ${filename} (${status.estimatedSizeMb} MB) vào thư mục máy tính!`
+                  : `Đã xuất ${filename} (${status.estimatedSizeMb} MB · ${modeNote})! Nếu chưa tự tải, bấm nút "Tải xuống ngay"!`,
+              );
+            })();
           }
         },
         onError: (msg) => {
@@ -673,12 +1297,137 @@ function GameAppInner() {
         setRecording(true);
         const st = api.getVideoStatus();
         setVideoProgress(st);
-        setOpenModal('none');
-        showToast(`Nhà máy Video: bắt đầu xuất tuần tự ${clipCount} clip (${st.resolutionLabel} · ${st.targetFps}fps)!`);
+        showToast(
+          `Đang kết xuất Offline (${st.resolutionLabel} · ${st.targetFps}fps · WebCodecs) — Vẫn chạy nền khi chuyển tab!`,
+        );
       }
-    },
-    [recording, showToast],
-  );
+      return;
+    }
+
+    // Continuous batch auto-export queue (10 .. 10,000 clips) with unthrottled Worker clock
+    batchStopRef.current = false;
+    batchPausedRef.current = false;
+    batchRunningRef.current = true;
+    backgroundRuntime.setExportActive(true);
+    batchStatsRef.current = { total: totalBatch, currentIndex: 0, completed: 0, failed: 0 };
+
+    const scheduleNextClip = () => {
+      batchTimerRef.current = null;
+      if (batchStopRef.current || !batchRunningRef.current) {
+        batchRunningRef.current = false;
+        backgroundRuntime.setExportActive(false);
+        setRecording(false);
+        setVideoProgress(null);
+        setBatchProgress(null);
+        return;
+      }
+      if (batchPausedRef.current) {
+        batchTimerRef.current = backgroundRuntime.scheduleTimeout(scheduleNextClip, 450);
+        return;
+      }
+      const stats = batchStatsRef.current;
+      if (stats.currentIndex >= stats.total) {
+        batchRunningRef.current = false;
+        backgroundRuntime.setExportActive(false);
+        setRecording(false);
+        setVideoProgress(null);
+        setBatchProgress(null);
+        showToast(
+          `Hoàn tất hàng đợi! Đã xuất ${stats.completed.toLocaleString('vi-VN')}/${stats.total.toLocaleString('vi-VN')} clip (Lỗi: ${stats.failed}).`,
+        );
+        return;
+      }
+
+      const nextIdx = stats.currentIndex + 1;
+      stats.currentIndex = nextIdx;
+      const curEngine = engineRef.current;
+      if (!curEngine) {
+        batchRunningRef.current = false;
+        backgroundRuntime.setExportActive(false);
+        setRecording(false);
+        setBatchProgress(null);
+        return;
+      }
+      const curApi = curEngine.getUpgradeStudioApi();
+      const autoDl = curApi.getVideoConfig().autoDownloadBatch;
+      setBatchProgress({
+        active: true,
+        paused: false,
+        currentIndex: nextIdx,
+        total: stats.total,
+        completed: stats.completed,
+        failed: stats.failed,
+      });
+
+      const started = curApi.startSyncedRecording({
+        batchClipIndex: nextIdx,
+        batchTotal: stats.total,
+        onProgress: (status) => setVideoProgress(status),
+        onFinished: (blob, filename) => {
+          setRecording(false);
+          setVideoProgress(null);
+          void (async () => {
+            if (blob.size > 0) {
+              stats.completed++;
+              if (autoDl) {
+                await saveBlobDirectOrDownload(blob, filename, true);
+              }
+              setCareer((prev) => {
+                const next = { ...prev, videosExported: prev.videosExported + 1 };
+                saveCareerStats(next);
+                return next;
+              });
+            } else {
+              stats.failed++;
+            }
+            setBatchProgress({
+              active: !batchStopRef.current && stats.currentIndex < stats.total,
+              paused: batchPausedRef.current,
+              currentIndex: stats.currentIndex,
+              total: stats.total,
+              completed: stats.completed,
+              failed: stats.failed,
+              lastFilename: filename,
+            });
+            if (!batchStopRef.current) {
+              // Unthrottled Worker cooldown between clips so 1K–10K runs reliably in background
+              batchTimerRef.current = backgroundRuntime.scheduleTimeout(scheduleNextClip, 650);
+            } else {
+              backgroundRuntime.setExportActive(false);
+            }
+          })();
+        },
+        onError: (msg) => {
+          setRecording(false);
+          setVideoProgress(null);
+          if (batchStopRef.current) return;
+          stats.failed++;
+          showToast(`Clip #${nextIdx} lỗi: ${msg} — tiếp tục clip kế...`);
+          setBatchProgress({
+            active: true,
+            paused: batchPausedRef.current,
+            currentIndex: stats.currentIndex,
+            total: stats.total,
+            completed: stats.completed,
+            failed: stats.failed,
+          });
+          batchTimerRef.current = backgroundRuntime.scheduleTimeout(scheduleNextClip, 900);
+        },
+      });
+      if (started) {
+        setRecording(true);
+        setVideoProgress(curApi.getVideoStatus());
+      } else {
+        stats.failed++;
+        batchTimerRef.current = backgroundRuntime.scheduleTimeout(scheduleNextClip, 800);
+      }
+    };
+
+    showToast(
+      `Bắt đầu hàng đợi chạy nền ${totalBatch.toLocaleString('vi-VN')} clip${backgroundRuntime.hasOutputDirectory() ? ' (ghi thẳng thư mục máy tính)' : ''}!`,
+    );
+    scheduleNextClip();
+  }, [recording, handleStopBatch, saveBlobDirectOrDownload, showToast]);
 
   const handleSetCameraMode = useCallback(
     (mode: CameraMode) => {
@@ -793,17 +1542,13 @@ function GameAppInner() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0b0e14]">
-      <div
-        ref={mountRef}
-        className={
-          factoryMode
-            ? 'absolute top-[68px] left-[276px] right-0 bottom-8 bg-[#050811]'
-            : 'w-full h-full cursor-crosshair'
-        }
-      />
+      <div className="sr-only" aria-live="polite">
+        {ariaAnnouncement}
+      </div>
+      <div ref={mountRef} className="w-full h-full cursor-crosshair" />
 
       {/* Subtle High-Speed Peripheral Motion Vignette */}
-      {!factoryMode && hud.motionBlurStrength > 0.06 && hud.cameraMode !== 'multistream' && (
+      {hud.motionBlurStrength > 0.06 && hud.cameraMode !== 'multistream' && (
         <div
           className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-150"
           style={{
@@ -824,7 +1569,7 @@ function GameAppInner() {
       )}
 
       {/* 10-Stream Split-Screen Grid (5 columns x 2 rows) */}
-      {!factoryMode && hud.cameraMode === 'multistream' && (
+      {engineBootState === 'ready' && !titleScreenOpen && hud.cameraMode === 'multistream' && (
         <div className="pointer-events-none fixed inset-0 z-10 grid grid-cols-5 grid-rows-2">
           {hud.streamSlots.map((slot) => (
             <div
@@ -873,7 +1618,7 @@ function GameAppInner() {
       )}
 
       {/* Projected 3D Overhead Rank Tags & Floating Damage Numbers */}
-      {!factoryMode && hud.cameraMode !== 'multistream' && (
+      {engineBootState === 'ready' && !titleScreenOpen && hud.cameraMode !== 'multistream' && (
         <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
           {hud.overheadTags?.map((tag) => (
             <div
@@ -898,35 +1643,21 @@ function GameAppInner() {
               </div>
             </div>
           ))}
-          {floatingDmgs.map((d) => {
-            const bloodCls =
-              d.kind === 'crit'
-                ? 'dmg-blood-crit'
-                : d.kind === 'magic'
-                  ? 'dmg-blood-magic'
-                  : d.kind === 'heal'
-                    ? 'dmg-blood-heal'
-                    : d.kind === 'playerHit'
-                      ? 'dmg-blood-boss'
-                      : 'dmg-blood-normal';
-            return (
-              <div
-                key={d.id}
-                className={`absolute dmg-pop-blood select-none ${bloodCls}`}
-                style={{ left: d.x, top: d.y - 34 }}
-              >
-                {d.amount}
-              </div>
-            );
-          })}
         </div>
       )}
+      <FloatingDamageLayer
+        bus={floatingDmgBus}
+        visible={engineBootState === 'ready' && !titleScreenOpen && hud.cameraMode !== 'multistream'}
+      />
 
-      {/* Main HUD (Hidden cleanly in Zen mode [H] or Video Factory mode) */}
-      {!factoryMode && !dockCollapsed && (
+      {/* Main HUD (Hidden cleanly in Zen mode [H] for clean video recording) */}
+      {!dockCollapsed && (
         <>
           {/* Top-Left Silkroad Bronze-Gold Player Frame & 5-Orb Berserk Gauge */}
-          <div className="pointer-events-none fixed top-3.5 left-3.5 z-20 w-[336px] sro-panel rounded-lg p-3">
+          <div
+            className="pointer-events-none fixed top-3.5 left-3.5 z-20 w-[336px] sro-panel rounded-lg p-3"
+            style={{ transform: `scale(${webSettings.hudScale})`, transformOrigin: 'top left' }}
+          >
             <div className="flex items-start gap-2.5">
               <div className="shrink-0 w-10 h-10 rounded-full border-2 border-[#c8a55b] bg-[#1a140d] flex flex-col items-center justify-center shadow-inner">
                 <span className="text-[9px] leading-none text-[#b9aa8a]">Cấp</span>
@@ -1059,9 +1790,40 @@ function GameAppInner() {
               </div>
               <div className="flex items-center justify-between font-mono-tabular text-[#a99a7c]">
                 <span>ATK {formatCombatStat(hud.attackPower)} · Đại lục 7km</span>
-                <span className="text-emerald-300 font-bold">
+                <span
+                  className={`font-bold ${
+                    (hud.capacityFps ?? 285) >= 200
+                      ? 'text-emerald-300'
+                      : (hud.capacityFps ?? 285) >= 120
+                        ? 'text-amber-300'
+                        : 'text-rose-300'
+                  }`}
+                  title="Display FPS thực từ trình duyệt · Engine Cap FPS đo từ CPU+GL frame time · 1% Low thực tế"
+                >
                   {hud.fps} FPS · ~{hud.capacityFps ?? 285} cap ({hud.frameTimeMs ?? 3.5}ms)
                 </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5 font-mono-tabular text-[10px]">
+                <span className="text-[#9e8f72]">
+                  1% Low <span className="text-[#e8dcc0] font-semibold">{hud.low1PctFps ?? hud.fps}</span> · P99{' '}
+                  <span className="text-[#e8dcc0] font-semibold">{hud.frameP99Ms ?? hud.frameTimeMs ?? 3.5}ms</span>
+                  {turbo200Fps && (hud.turboRenderScale ?? 1) < 0.99
+                    ? ` · Scale ${Math.round((hud.turboRenderScale ?? 1) * 100)}%`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleTurbo200}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold transition-colors ${
+                    turbo200Fps
+                      ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'bg-[#1c1610] border-[#8a7243]/50 text-[#e8d5ab] hover:border-amber-400/60 hover:text-amber-200'
+                  }`}
+                  title="Bật chế độ Turbo 200 FPS: bỏ qua đa lớp EffectComposer/Bloom, bật bộ điều tốc động <5ms/frame, tối ưu bóng & nước, giữ nguyên toàn bộ cơ chế đánh/di chuyển"
+                >
+                  <Zap className={`w-2.5 h-2.5 ${turbo200Fps ? 'text-emerald-300' : 'text-amber-300'}`} />
+                  {turbo200Fps ? 'Turbo 200: BẬT' : 'Turbo 200'}
+                </button>
               </div>
             </div>
           </div>
@@ -1129,26 +1891,6 @@ function GameAppInner() {
               </button>
 
               <button
-                onClick={() => {
-                  const engine = engineRef.current;
-                  if (engine) {
-                    const api = engine.getUpgradeStudioApi();
-                    setFactoryVideoCfg(api.getVideoConfig());
-                    setFactoryCommentatorEnabled(api.getCommentatorSettings().enabled);
-                    engine.setActiveStreamCount(factoryStreamCount);
-                    engine.setCameraMode('multistream');
-                    engine.setFactoryPaused(false);
-                    setFactoryPaused(false);
-                  }
-                  setFactoryMode(true);
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 transition-colors"
-                title="Mở giao diện Nhà Máy Video đa luồng (1/2/4/6/8/10)"
-              >
-                <Factory className="w-3 h-3" /> Nhà Máy
-              </button>
-
-              <button
                 onClick={handleToggleRecord}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
                   recording
@@ -1160,14 +1902,12 @@ function GameAppInner() {
                   <>
                     <Square className="w-3 h-3 fill-current" />
                     <span className="font-mono-tabular">
-                      {videoProgress?.modeUsed === 'offline_webcodecs'
-                        ? `Xuất ${videoProgress.progressPct}%`
-                        : `Dừng (${formatDuration(recordSeconds)})`}
+                      {`Xuất ${videoProgress?.progressPct ?? 0}%`}
                     </span>
                   </>
                 ) : (
                   <>
-                    <Video className="w-3 h-3" /> Quay Video
+                    <Video className="w-3 h-3" /> Xuất Video
                   </>
                 )}
               </button>
@@ -1579,13 +2319,104 @@ function GameAppInner() {
                 <MessageSquare className="w-3.5 h-3.5 text-rose-300" />
                 <span>Thoại 21.5K</span>
               </button>
+
+              <button
+                onClick={() => {
+                  setHubInitialTab('portal_home');
+                  setOpenModal((m) => (m === 'hub' ? 'none' : 'hub'));
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#c8a55b]/80 bg-[#2a2012]/95 hover:bg-[#3d2e18] text-xs font-bold text-[#f3d58a] transition-colors whitespace-nowrap"
+                title="Trung tâm Cổng Game, Online, BXH, Sao lưu & Cài đặt [F1/F2]"
+              >
+                <Crown className="w-3.5 h-3.5 text-[#f3d58a]" />
+                <span>{webT.gameHubBtn} [F1]</span>
+              </button>
+              <button
+                onClick={() => openAuthModal(currentUser ? 'profile' : 'register')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-bold transition-colors whitespace-nowrap ${
+                  currentUser
+                    ? 'border-emerald-400/70 bg-[#10261b]/95 hover:bg-[#173626] text-emerald-200'
+                    : 'border-[#c8a55b] bg-[#c8a55b] hover:bg-[#d8b467] text-[#140f09]'
+                }`}
+                title={currentUser ? `Tài khoản @${currentUser.handle} · Cloud Save` : 'Đăng ký / Đăng nhập tài khoản Online'}
+              >
+                {currentUser ? (
+                  <>
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>@{webSettings.streamerMode ? '***' : currentUser.handle}</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Đăng Ký</span>
+                  </>
+                )}
+              </button>
+              {webSettings.pendingCloudSync && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-400/70 bg-[#2a1d0f]/95 text-[10px] font-bold text-amber-200 whitespace-nowrap"
+                  title="Đang chờ mạng để đẩy Cloud Save"
+                >
+                  <Cloud className="w-3 h-3" /> Chờ Sync
+                </span>
+              )}
+              <button
+                onClick={() => setCommandPaletteOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#f3d58a] transition-colors whitespace-nowrap"
+                title="Tìm nhanh Tướng, Boss, Đại lục, Cổng Web [Ctrl+K]"
+                aria-label="Tìm nhanh [Ctrl+K]"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Ctrl+K</span>
+              </button>
+              <button
+                onClick={() => setActivityFeedOpen((v) => !v)}
+                className={`p-1.5 rounded-md border transition-colors ${
+                  activityFeedOpen
+                    ? 'border-[#f3d58a] bg-[#332717] text-[#f3d58a]'
+                    : 'border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-[#efe6cf]'
+                }`}
+                title="Nhật ký chiến trường"
+                aria-label="Nhật ký chiến trường"
+              >
+                <Bell className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => void toggleFullscreen()}
+                className="p-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-[#efe6cf] transition-colors"
+                title={isFullscreen ? webT.fullscreenExit : webT.fullscreenEnter}
+                aria-label={isFullscreen ? webT.fullscreenExit : webT.fullscreenEnter}
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4 text-amber-300" /> : <Maximize2 className="w-4 h-4 text-[#f3d58a]" />}
+              </button>
+              <PWAInstallButton t={webT} compact />
+              <button
+                onClick={() => setReflexOpen(true)}
+                className="px-2.5 py-1.5 rounded-md border border-emerald-500/80 bg-[#122218]/95 hover:bg-[#1a3825] text-emerald-300 text-xs font-bold transition-colors flex items-center gap-1.5 shadow-lg shadow-emerald-950/40"
+                title="Minecraft-Reflex AntiLag & Frame Warp Setup"
+              >
+                <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Reflex</span>
+              </button>
             </div>
 
             {/* Compact Live Audio Director Readout */}
             <button
               onClick={() => {
-                engineRef.current?.unlockAudio();
-                if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
+                const eng = engineRef.current;
+                if (eng) {
+                  let ok = eng.unlockAudio();
+                  const health = eng.getAudioHealth();
+                  if (!ok && !muted && (health.contextState === 'closed' || health.contextState === 'uninitialized')) {
+                    ok = eng.forceResetAudio();
+                  } else if (ok) {
+                    eng.playAudioCheckChime();
+                  }
+                  setAudioSettings(eng.getAudioSettings());
+                  if ((ok || health.contextState === 'suspended') && !muted) {
+                    showToast('Âm Thanh 3D đang kích hoạt!');
+                  }
+                }
                 setOpenModal('audio');
               }}
               className={`sro-panel rounded-md px-2.5 py-1 text-right border transition-colors ${
@@ -1606,7 +2437,26 @@ function GameAppInner() {
               </div>
             </button>
 
-            {hud.cameraMode !== 'multistream' && (
+            {webSettings.showPerfGraph && (
+              <PerformanceSparklineWidget
+                visible
+                fpsHistory={fpsHistory}
+                fps={hud.fps}
+                frameTimeMs={hud.frameTimeMs ?? 3.5}
+                drawCalls={hud.drawCalls}
+                triangles={hud.triangles}
+              />
+            )}
+
+            {activityFeedOpen && (
+              <ActivityFeedPopover
+                open
+                entries={activityLog}
+                onClose={() => setActivityFeedOpen(false)}
+              />
+            )}
+
+            {hud.cameraMode !== 'multistream' && webSettings.showMinimap && (
               <MinimapRadar
                 playerPos={hud.playerPos}
                 camYaw={hud.camYaw}
@@ -1671,8 +2521,11 @@ function GameAppInner() {
       )}
 
       {/* Movement Telemetry & Quick Controls (Bottom-Left) */}
-      {!dockCollapsed && hud.cameraMode !== 'multistream' && (
-        <div className="pointer-events-none fixed bottom-3.5 left-3.5 z-20 flex flex-col gap-1.5 max-w-[348px]">
+      {!dockCollapsed && hud.cameraMode !== 'multistream' && webSettings.showMovementDock && (
+        <div
+          className="pointer-events-none fixed bottom-3.5 left-3.5 z-20 flex flex-col gap-1.5 max-w-[348px]"
+          style={{ transform: `scale(${webSettings.hudScale})`, transformOrigin: 'bottom left' }}
+        >
           <div className="pointer-events-auto sro-panel rounded-lg p-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -2075,6 +2928,15 @@ function GameAppInner() {
                           <button
                             key={opt.id}
                             onClick={() => {
+                              if (turbo200Fps && (opt.id === 'high' || opt.id === 'ultra' || opt.id === 'cinematic')) {
+                                setTurbo200Fps(false);
+                                try {
+                                  window.localStorage.setItem('omega_turbo_200fps_v1', '0');
+                                } catch {
+                                  // Ignore storage errors
+                                }
+                                engineRef.current?.setTurbo200Fps(false);
+                              }
                               setQuality(opt.id);
                               engineRef.current?.setGraphicsQuality(opt.id);
                               setQualityMenuOpen(false);
@@ -2206,6 +3068,10 @@ function GameAppInner() {
         playerGold={hud.gold}
         onClose={() => setOpenModal('none')}
         onCastSkill={(slot) => engineRef.current?.triggerSkillSlot(slot)}
+        onSpawnEteruEffect={(payload) => {
+          engineRef.current?.triggerEteruWarehouseEffect(payload);
+          setOpenModal('none');
+        }}
         onUpgradeSkill={(skillId) => {
           const res = engineRef.current?.upgradeSkill(skillId);
           if (!res) return;
@@ -2285,6 +3151,36 @@ function GameAppInner() {
           if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
         }}
         onPreviewTest={(kind) => engineRef.current?.previewAudioTest(kind)}
+        onPreviewSpatialDirection={(dir) => engineRef.current?.previewSpatialDirection(dir)}
+        audioDebugEnabled={audioDebugEnabled}
+        onToggleAudioDebug={(enabled) => {
+          const next = engineRef.current?.setAudioDebugEnabled(enabled) ?? false;
+          setAudioDebugEnabled(next);
+        }}
+        getSpatialStats={() => engineRef.current?.getSpatialAudioStats() ?? null}
+        getAudioHealth={() => engineRef.current?.getAudioHealth() ?? null}
+        onResetAudio={() => {
+          const eng = engineRef.current;
+          if (!eng) return false;
+          if (muted) {
+            setMuted(false);
+            eng.audio.muted = false;
+            eng.voice.setMuted(false);
+          }
+          const curSettings = eng.getAudioSettings();
+          if (curSettings.masterVolume < 0.15) {
+            eng.updateAudioSettings({ masterVolume: 0.85 });
+          }
+          const ok = eng.forceResetAudio();
+          setAudioSettings(eng.getAudioSettings());
+          const health = eng.getAudioHealth();
+          showToast(
+            ok && health.contextState !== 'closed'
+              ? 'Đã khởi động lại bộ phát âm thanh 3D!'
+              : 'Không thể khởi tạo WebAudio trên trình duyệt',
+          );
+          return ok;
+        }}
         onPreviewSkill={(sig) => engineRef.current?.previewSkillSignature(sig)}
         onLoadLibraryIndex={() =>
           engineRef.current ? engineRef.current.getAudioBankIndex() : Promise.resolve(null)
@@ -2292,7 +3188,130 @@ function GameAppInner() {
         onPreviewAsset={(id) =>
           engineRef.current ? engineRef.current.previewLibraryAsset(id) : Promise.resolve(false)
         }
+        getDspSettings={() => engineRef.current?.getDspSettings() ?? null}
+        onUpdateDspSettings={(patch) => engineRef.current?.updateDspSettings(patch) ?? null}
+        onApplyDspPreset={(presetId) => {
+          const next = engineRef.current?.applyDspPreset(presetId) ?? null;
+          if (next) showToast(`Đã áp dụng Mastering Preset: ${presetId}`);
+          return next;
+        }}
+        getDspTelemetry={() => engineRef.current?.getDspTelemetry() ?? null}
+        readDspVisualizer={(freqOut, waveOut) =>
+          engineRef.current ? engineRef.current.readDspVisualizer(freqOut, waveOut) : false
+        }
       />
+
+      {audioDebugEnabled && audioDebugSnap && (
+        <div className="fixed top-20 left-3 z-40 w-[340px] max-w-[calc(100vw-24px)] rounded-xl border border-cyan-400/60 bg-[#081018]/96 p-3 text-[11px] text-slate-100 shadow-2xl">
+          <div className="flex items-center justify-between border-b border-cyan-500/30 pb-1.5 mb-2">
+            <span className="font-bold text-cyan-300">AUDIO DEBUG 3D (F8)</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.clearAudioDiagnosticLogs()}
+                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+              >
+                Xóa Log
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  engineRef.current?.setAudioDebugEnabled(false);
+                  setAudioDebugEnabled(false);
+                }}
+                className="px-1.5 py-0.5 rounded bg-rose-900/70 hover:bg-rose-800 text-[10px] text-rose-200"
+              >
+                Tắt
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[10px] mb-2 text-slate-300">
+            <div>
+              Context:{' '}
+              <span className={audioDebugSnap.contextState === 'running' ? 'text-emerald-300 font-bold' : 'text-rose-400 font-bold'}>
+                {audioDebugSnap.contextState}
+              </span>
+            </div>
+            <div>
+              Voices: <span className="text-amber-300 font-bold">{audioDebugSnap.activeVoices}/{audioDebugSnap.maxVoices}</span>
+            </div>
+            <div className="col-span-2 truncate">
+              Cam Pos: ({audioDebugSnap.cameraPos.x}, {audioDebugSnap.cameraPos.y}, {audioDebugSnap.cameraPos.z})
+            </div>
+            <div className="col-span-2 truncate">
+              List Pos: ({audioDebugSnap.listenerPos.x}, {audioDebugSnap.listenerPos.y}, {audioDebugSnap.listenerPos.z})
+            </div>
+            <div className="col-span-2 truncate">
+              Cam Fwd: ({audioDebugSnap.cameraFwd.x}, {audioDebugSnap.cameraFwd.y}, {audioDebugSnap.cameraFwd.z})
+            </div>
+            <div className="col-span-2 truncate">
+              List Fwd: ({audioDebugSnap.listenerFwd.x}, {audioDebugSnap.listenerFwd.y}, {audioDebugSnap.listenerFwd.z})
+            </div>
+          </div>
+
+          <div className="grid grid-cols-6 gap-1 mb-2">
+            {(
+              [
+                ['left', 'Trái'],
+                ['right', 'Phải'],
+                ['front', 'Trước'],
+                ['back', 'Sau'],
+                ['above', 'Trên'],
+                ['below', 'Dưới'],
+              ] as const
+            ).map(([d, lbl]) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => engineRef.current?.previewSpatialDirection(d)}
+                className="px-1 py-1 rounded border border-cyan-500/40 bg-cyan-950/50 hover:bg-cyan-900/70 text-[10px] font-semibold text-cyan-100"
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="text-[10px] font-semibold text-cyan-300 mb-1">
+            Nguồn 3D Đang Hoạt Động ({audioDebugSnap.activeSources.length})
+          </div>
+          <div className="max-h-28 overflow-y-auto space-y-1 font-mono text-[10px] mb-2">
+            {audioDebugSnap.activeSources.length === 0 ? (
+              <div className="text-slate-400">Chưa có nguồn phát 3D đang chạy</div>
+            ) : (
+              audioDebugSnap.activeSources.slice(0, 8).map((s) => (
+                <div
+                  key={`${s.id}-${s.sourceId}`}
+                  className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-700/60"
+                >
+                  <span className="truncate text-slate-200 max-w-[115px]">{s.sourceId}</span>
+                  <span className="text-amber-300">{s.direction}</span>
+                  <span className="text-sky-300">{s.distance}m</span>
+                  <span className="text-emerald-300">p:{s.pan}</span>
+                  <span className={s.occlusion > 0.08 ? 'text-orange-400' : 'text-slate-400'}>
+                    {s.occlusion > 0.08 ? 'OCC' : s.state}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="text-[10px] font-semibold text-rose-300 mb-1">
+            Nhật Ký Lỗi Âm Thanh ({audioDebugSnap.errorLogs.length})
+          </div>
+          <div className="max-h-20 overflow-y-auto space-y-0.5 font-mono text-[9px] text-rose-200/90">
+            {audioDebugSnap.errorLogs.length === 0 ? (
+              <div className="text-emerald-300/80">Không ghi nhận lỗi phát âm</div>
+            ) : (
+              audioDebugSnap.errorLogs.slice(0, 6).map((err, i) => (
+                <div key={`${err.timestampMs}-${i}`} className="truncate">
+                  [{err.contextState}] {err.sourceId}: {err.reason}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       <DialogueDirectorModal
         open={openModal === 'dialogue'}
@@ -2305,31 +3324,51 @@ function GameAppInner() {
         onClose={() => setOpenModal('none')}
       />
 
-      {battleSub && (
-        <div className="pointer-events-none fixed bottom-24 left-1/2 z-40 max-w-xl -translate-x-1/2 rounded-xl border border-rose-500/45 bg-[#120c10]/88 px-4 py-2 text-center shadow-2xl backdrop-blur-sm">
-          <div className="flex items-center justify-center gap-2 text-[10px] font-bold uppercase tracking-wider">
-            <span
-              className={
-                battleSub.role === 'boss'
-                  ? 'text-rose-400'
-                  : battleSub.role === 'player'
-                    ? 'text-amber-300'
-                    : battleSub.role === 'ally'
-                      ? 'text-sky-300'
-                      : 'text-orange-300'
-              }
-            >
-              {battleSub.speaker}
-            </span>
-            <span className="text-slate-400">· {battleSub.gender === 'female' ? 'Nữ' : 'Nam'} · {battleSub.personalityLabel}</span>
-            <span className="text-rose-300/90">[{battleSub.intensity}]</span>
-          </div>
-          <p className="mt-0.5 text-sm font-semibold text-white">&ldquo;{battleSub.text}&rdquo;</p>
-        </div>
-      )}
+      {(() => {
+        const showLiveViral =
+          !titleScreenOpen &&
+          liveVideoConfig.subtitleShowLive &&
+          liveVideoConfig.subtitleMode !== 'off';
+
+        if (showLiveViral) {
+          const wantedLang =
+            liveVideoConfig.subtitleMode === 'both'
+              ? null
+              : liveVideoConfig.subtitleMode === 'en'
+                ? 'en'
+                : liveVideoConfig.subtitleMode === 'vi'
+                  ? 'vi'
+                  : null;
+          let liveText = '';
+          let liveSource: typeof battleSub | typeof commentatorLine = null;
+          if (battleSub?.text && (!wantedLang || battleSub.language === wantedLang)) {
+            liveText = battleSub.text;
+            liveSource = battleSub;
+          } else if (
+            commentatorLine?.text &&
+            (!wantedLang || !commentatorLine.language || commentatorLine.language === wantedLang)
+          ) {
+            liveText = commentatorLine.text;
+            liveSource = commentatorLine;
+          }
+          if (!liveText) return null;
+          return (
+            <ViralSubtitleOverlay
+              text={liveText}
+              config={liveVideoConfig}
+              wordTimings={liveSource?.wordTimings}
+              audioStartPerfMs={liveSource?.audioStartPerfMs}
+              audioDurationSec={liveSource?.audioDurationSec}
+              audioSynced={liveSource?.audioSynced}
+            />
+          );
+        }
+
+        return null;
+      })()}
 
       {exportedVideo && !recording && (
-        <div className="pointer-events-auto fixed top-16 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-emerald-400/70 bg-[#0d1f18]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md">
+        <div className="pointer-events-auto fixed top-16 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-emerald-400/70 bg-[#0d1f18]/96 px-4 py-2.5 shadow-2xl">
           <div className="text-xs text-emerald-100">
             <div className="font-bold text-emerald-300">Video đã sẵn sàng ({exportedVideo.sizeMb} MB)</div>
             <div className="text-[11px] text-emerald-100/80 max-w-[260px] truncate">
@@ -2360,149 +3399,380 @@ function GameAppInner() {
         </div>
       )}
 
-      {/* Smooth Studio Render Overlay during Offline WebCodecs export (hides slow-motion canvas stepping) */}
-      {!factoryMode && recording && videoProgress?.modeUsed === 'offline_webcodecs' && openModal === 'none' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#0a0806]/78 backdrop-blur-md p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#c8a55b]/60 bg-[#14100b]/95 p-5 shadow-2xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="inline-block w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                  <h2 className="text-sm font-bold text-[#f3d58a]">
-                    {videoProgress.batchTotal && videoProgress.batchTotal > 1
-                      ? `Nhà Máy Video · Clip ${videoProgress.batchIndex}/${videoProgress.batchTotal}`
-                      : 'Đang Kết Xuất Video Offline'}
-                  </h2>
-                </div>
-                <p className="text-xs text-[#cbb88f] mt-1 font-mono-tabular">
-                  {videoProgress.resolutionLabel} · {videoProgress.targetFps} FPS chuẩn · {videoProgress.codec || 'WebCodecs'}
-                </p>
-              </div>
-              <span className="text-lg font-extrabold font-mono-tabular text-amber-300 shrink-0">
-                {videoProgress.progressPct}%
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="h-2.5 w-full rounded-full bg-[#241c13] overflow-hidden border border-[#8a7243]/40">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-[width] duration-150 ease-out"
-                  style={{ width: `${Math.max(2, Math.min(100, videoProgress.progressPct))}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-[#e8d9b8] truncate">{videoProgress.phaseLabel}</p>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-mono-tabular">
-              <div className="rounded bg-[#1d160e] border border-[#8a7243]/30 py-1.5 px-2">
-                <div className="text-[10px] text-[#b9aa8a]">Khung hình</div>
-                <div className="text-[#efe6cf] font-semibold">
-                  {videoProgress.framesEncoded}/{videoProgress.totalFrames}
-                </div>
-              </div>
-              <div className="rounded bg-[#1d160e] border border-[#8a7243]/30 py-1.5 px-2">
-                <div className="text-[10px] text-[#b9aa8a]">Tốc độ xuất</div>
-                <div className="text-emerald-300 font-semibold">
-                  {videoProgress.renderFps ? `${videoProgress.renderFps} fps` : 'Đang tính'}
-                </div>
-              </div>
-              <div className="rounded bg-[#1d160e] border border-[#8a7243]/30 py-1.5 px-2">
-                <div className="text-[10px] text-[#b9aa8a]">Dung lượng</div>
-                <div className="text-amber-200 font-semibold">{videoProgress.estimatedSizeMb.toFixed(1)} MB</div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-[10px] text-[#a99a7c]">
-                Video tải xuống luôn giữ đủ {videoProgress.targetFps} FPS &amp; độ nét tối đa.
-              </span>
-              <button
-                onClick={handleToggleRecord}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shrink-0"
-              >
-                <Square className="w-3 h-3 fill-current" /> Hủy
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <VideoFactoryShell
-        open={factoryMode}
-        onExit={() => {
-          const engine = engineRef.current;
-          if (engine) {
-            engine.setFactoryPaused(false);
-            engine.setActiveStreamCount(10);
-            engine.setCameraMode('manual');
-          }
-          setFactoryPaused(false);
-          setFactoryMode(false);
-        }}
-        streamCount={factoryStreamCount}
-        onChangeStreamCount={(count) => {
-          setFactoryStreamCount(count);
-          engineRef.current?.setActiveStreamCount(count);
-        }}
-        streamSlots={hud.streamSlots}
-        paused={factoryPaused}
-        onTogglePause={() => {
-          const next = !factoryPaused;
-          setFactoryPaused(next);
-          engineRef.current?.setFactoryPaused(next);
-        }}
-        recording={recording}
-        videoConfig={factoryVideoCfg}
-        onUpdateVideoConfig={(patch) => {
-          const engine = engineRef.current;
-          if (engine) {
-            const api = engine.getUpgradeStudioApi();
-            api.updateVideoConfig(patch);
-            setFactoryVideoCfg(api.getVideoConfig());
-          } else {
-            setFactoryVideoCfg((prev) => ({ ...prev, ...patch }));
-          }
-        }}
-        videoProgress={videoProgress}
-        exportedCount={factoryExportedCount}
-        onStartBatchExport={handleStartBatchExport}
-        onStopExport={handleToggleRecord}
-        onOpenStudio={() => setOpenModal('studio')}
-        commentatorEnabled={factoryCommentatorEnabled}
-        onToggleCommentator={() => {
-          const engine = engineRef.current;
-          if (engine) {
-            const api = engine.getUpgradeStudioApi();
-            const cur = api.getCommentatorSettings();
-            const next = !cur.enabled;
-            api.updateCommentatorSettings({ enabled: next });
-            setFactoryCommentatorEnabled(next);
-          } else {
-            setFactoryCommentatorEnabled((v) => !v);
-          }
-        }}
-        fpsLive={hud.fps || 0}
-        onZoomFighter={(fighterId) => {
-          const engine = engineRef.current;
-          if (engine) {
-            engine.setFactoryPaused(false);
-            engine.focusFighterById(fighterId);
-          }
-          setFactoryPaused(false);
-          setFactoryMode(false);
-        }}
-      />
-
       <UpgradeStudioModal
         open={openModal === 'studio'}
         onClose={() => setOpenModal('none')}
         engine={engineRef.current}
         recording={recording}
         onToggleSyncedRecord={handleToggleRecord}
-        onStartBatchExport={handleStartBatchExport}
-        onQualityChange={(q) => setQuality(q)}
+        onQualityChange={(q) => {
+          if (turbo200Fps && (q === 'high' || q === 'ultra' || q === 'cinematic')) {
+            setTurbo200Fps(false);
+            try {
+              window.localStorage.setItem('omega_turbo_200fps_v1', '0');
+            } catch {
+              // Ignore storage errors
+            }
+            engineRef.current?.setTurbo200Fps(false);
+          }
+          setQuality(q);
+        }}
         onToast={showToast}
+        batchProgress={batchProgress}
+        onPauseResumeBatch={handlePauseResumeBatch}
+        onStopBatch={handleStopBatch}
       />
+
+      <MinecraftReflexOverlay
+        isOpen={reflexOpen}
+        onClose={() => setReflexOpen(false)}
+      />
+
+      {engineBootState === 'ready' &&
+        !dockCollapsed &&
+        !titleScreenOpen &&
+        openModal === 'none' &&
+        (webSettings.touchControlsMode === 'on' ||
+          (webSettings.touchControlsMode === 'auto' &&
+            typeof window !== 'undefined' &&
+            Boolean(window.matchMedia?.('(pointer: coarse)').matches))) && (
+          <VirtualTouchOverlay visible engine={engineRef.current} />
+        )}
+
+      <OfflineStatusBanner message={webT.offlineBanner} />
+
+      {/* Global Maintenance / Live Server Operations Banner inside HUD */}
+      {engineBootState === 'ready' && !titleScreenOpen && !dockCollapsed && portalBootstrap?.maintenance?.active && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 max-w-lg sro-panel rounded-lg px-4 py-2 border border-amber-400/70 bg-[#251a0b]/95 shadow-xl flex items-center gap-2 text-xs text-amber-100">
+          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+          <span>
+            <strong className="text-amber-300">{webT.maintenanceNotice}:</strong>{' '}
+            {portalBootstrap.maintenance.message}
+          </span>
+        </div>
+      )}
+
+      {/* Pinned Server Broadcast Ticker */}
+      {engineBootState === 'ready' &&
+        !titleScreenOpen &&
+        !dockCollapsed &&
+        webSettings.notifications.events &&
+        (() => {
+          const pinned = portalBootstrap?.announcements.find(
+            (a) => a.pinned && !webSettings.dismissedAnnouncementIds.includes(a.id),
+          );
+          if (!pinned) return null;
+          return (
+            <div className="fixed bottom-24 right-3.5 z-30 max-w-sm sro-panel rounded-lg px-3 py-2 border border-amber-400/60 bg-[#1c150c]/95 shadow-xl flex items-start gap-2.5 text-xs">
+              <Megaphone className="w-4 h-4 text-[#f3d58a] shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <div className="font-bold text-[#f3d58a] truncate">{pinned.title}</div>
+                <div className="text-[11px] text-[#efe6cf]/90 line-clamp-2 mt-0.5">{pinned.body}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updateWebSettings({
+                    dismissedAnnouncementIds: [...webSettings.dismissedAnnouncementIds, pinned.id],
+                  })
+                }
+                className="text-[10px] font-semibold text-[#cbb88f] hover:text-white px-1.5 py-0.5 rounded bg-white/5 shrink-0"
+              >
+                Ẩn
+              </button>
+            </div>
+          );
+        })()}
+
+      {/* Healthy Playtime Break Reminder */}
+      {playtimeBannerMinutes !== null && (
+        <div className="fixed top-16 right-3.5 z-40 max-w-xs sro-panel rounded-xl px-3.5 py-3 border border-emerald-400/70 bg-[#0d1d18]/95 shadow-2xl text-xs">
+          <div className="flex items-center gap-2 font-bold text-emerald-300">
+            <Clock className="w-4 h-4" />
+            Nhắc Nghỉ Ngơi ({playtimeBannerMinutes} phút)
+          </div>
+          <p className="text-[11px] text-[#efe6cf]/90 mt-1">
+            Bạn đã chiến đấu liên tục {playtimeBannerMinutes} phút. Hãy đứng dậy thư giãn mắt 2 phút để giữ phong độ tốt nhất!
+          </p>
+          <div className="mt-2 flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPlaytimeBannerMinutes(null)}
+              className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-bold text-[11px]"
+            >
+              Đã hiểu
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* First-Visit Storage / Cookie Consent Banner */}
+      {!webSettings.cookieConsentAccepted && (
+        <div className="fixed bottom-3.5 right-3.5 z-[85] max-w-sm sro-panel rounded-xl p-3.5 border border-[#c8a55b]/70 bg-[#120e0a]/96 shadow-2xl text-xs">
+          <div className="font-bold text-[#f3d58a]">Quyền Lưu Trữ & Đồng Bộ Omega Realm 3D</div>
+          <p className="text-[11px] text-[#cbb88f] mt-1 leading-relaxed">
+            Website sử dụng bộ nhớ trình duyệt (LocalStorage / IndexedDB) để lưu tiến trình RPG và cookie phiên bảo mật HttpOnly khi bạn đăng nhập Online.
+          </p>
+          <div className="mt-2.5 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void startGameBoot('legal');
+              }}
+              className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 text-[11px] text-[#d5c39c]"
+            >
+              Chính Sách
+            </button>
+            <button
+              type="button"
+              onClick={() => updateWebSettings({ cookieConsentAccepted: true })}
+              className="px-3 py-1 rounded bg-[#c8a55b] hover:bg-[#d8b467] text-[#140f09] font-bold text-[11px] whitespace-nowrap"
+            >
+              Đồng Ý & Tiếp Tục
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* AFK Screen-Saver Guard Overlay */}
+      {afkOverlayVisible && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => {
+            lastInteractionRef.current = Date.now();
+            setAfkOverlayVisible(false);
+          }}
+          className="fixed inset-0 z-[95] bg-[#07090e]/92 flex flex-col items-center justify-center p-6 text-center cursor-pointer"
+        >
+          <div className="sro-panel rounded-2xl border border-[#c8a55b]/70 p-6 max-w-md space-y-2">
+            <div className="font-display text-2xl font-bold text-[#f3d58a]">Chế Độ Bảo Vệ Màn Hình (AFK Guard)</div>
+            <p className="text-xs text-[#cbb88f]">
+              {hud.characterName} Lv.{hud.level} · {hud.mapName} — Tự động kích hoạt sau {webSettings.afkGuardMinutes} phút không thao tác.
+            </p>
+            <div className="pt-2">
+              <span className="inline-block px-4 py-2 rounded-lg bg-[#c8a55b] text-[#140f09] text-xs font-bold">
+                Nhấn bất kỳ vị trí nào hoặc [Esc] để quay lại chiến trường
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(engineBootState === 'loading' || engineBootState === 'error') && (
+        <GameLoadingOverlay
+          pct={bootProgress.pct}
+          stage={bootProgress.stage}
+          heroName={hud.characterName}
+          heroLevel={hud.level}
+          mapName={hud.mapName}
+          error={bootError}
+          onRetry={() => {
+            setEngineBootState('idle');
+            setBootError(null);
+            void startGameBoot(pendingHubTabRef.current ?? undefined);
+          }}
+          onBackToStart={() => {
+            bootCancelRef.current = true;
+            engineRef.current?.dispose();
+            engineRef.current = null;
+            setEngineBootState('idle');
+            setBootError(null);
+            setTitleScreenOpen(true);
+          }}
+        />
+      )}
+
+      {titleScreenOpen && engineBootState === 'idle' && (
+        <PortalTitleScreen
+          open
+          saveState={rpgSave}
+          career={career}
+          heroName={hud.characterName}
+          mapName={hud.mapName}
+          language={webSettings.language}
+          hasUnreadPatch={webSettings.lastSeenPatchVersion !== PATCH_NOTES[0]?.version}
+          currentUser={currentUser}
+          bootstrap={portalBootstrap}
+          t={webT}
+          onEnterGame={() => {
+            void startGameBoot();
+          }}
+          onOpenQuickTour={() => {
+            void startGameBoot('achievements');
+          }}
+          onOpenPatchNotes={() => {
+            void startGameBoot('news');
+          }}
+          onOpenOnlinePortal={() => {
+            void startGameBoot('portal_home');
+          }}
+          onOpenAuth={(mode) => openAuthModal(mode)}
+          onToggleLanguage={(lng: WebLang) => updateWebSettings({ language: lng })}
+        />
+      )}
+
+      {openModal === 'hub' && (
+        <WebGameHubModal
+          open
+          initialTab={hubInitialTab}
+          onClose={() => setOpenModal('none')}
+          hud={hud}
+          saveState={rpgSave}
+          career={career}
+          hallOfFame={hallOfFame}
+          settings={webSettings}
+          quality={quality}
+          isFullscreen={isFullscreen}
+          muted={muted}
+          currentUser={currentUser}
+          bootstrap={portalBootstrap}
+          t={webT}
+          fpsHistoryMs={fpsHistoryMs}
+          onUpdateSettings={updateWebSettings}
+          onApplyQualityPreset={(q) => {
+            setQuality(q);
+            engineRef.current?.setGraphicsQuality(q);
+            showToast(`Đã đổi mức đồ họa: ${q.toUpperCase()}`);
+          }}
+          onToggleMute={() => {
+            const next = !muted;
+            setMuted(next);
+            if (engineRef.current) {
+              engineRef.current.audio.muted = next;
+              engineRef.current.voice.setMuted(next);
+              if (!next) engineRef.current.unlockAudio();
+            }
+          }}
+          onOpenAuth={openAuthModal}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onRefreshBootstrap={() => void refreshPortalBootstrap()}
+          onUserUpdated={(user) => setCurrentUser(user)}
+          onRecordHallOfFame={() => {
+            const entry: HallOfFameEntry = {
+              id: `${Date.now()}`,
+              recordedAt: Date.now(),
+              heroName: hud.characterName,
+              level: rpgSave.level,
+              defeatedBosses: rpgSave.defeatedBossIds.length,
+              completedScenarios: rpgSave.completedScenarioIds.length,
+              mapName: hud.mapName,
+              highestSpeedKmh: Math.max(career.highestSpeedKmh, hud.speedKmh),
+              gold: rpgSave.gold,
+            };
+            setHallOfFame((prev) => {
+              const next = [entry, ...prev].sort((a, b) => b.level - a.level || b.defeatedBosses - a.defeatedBosses);
+              saveHallOfFame(next);
+              return next;
+            });
+            showToast('Đã ghi danh kỷ lục chiến binh vào Bảng Danh Vọng!');
+          }}
+          onImportSaveSuccess={(newSave) => {
+            setRpgSave(newSave);
+            engineRef.current?.switchCharacter(newSave.activeCharacterId);
+            engineRef.current?.setGraphicsQuality(newSave.settings.quality);
+            setQuality(newSave.settings.quality);
+          }}
+          onToggleFullscreen={() => void toggleFullscreen()}
+          onOpenTitleScreen={() => setTitleScreenOpen(true)}
+          onOpenGameDrawer={(drawer) => {
+            if (drawer === 'inspector' && engineRef.current) {
+              setSceneNodes(engineRef.current.getSceneSummary());
+            }
+            if (drawer === 'audio' && engineRef.current) {
+              engineRef.current.unlockAudio();
+              setAudioSettings(engineRef.current.getAudioSettings());
+            }
+            setOpenModal(drawer);
+          }}
+          onToggleOnboardingStep={(stepId) => {
+            const cur = webSettings.onboardingSteps;
+            const nextSteps = cur.includes(stepId) ? cur.filter((x) => x !== stepId) : [...cur, stepId];
+            updateWebSettings({
+              onboardingSteps: nextSteps,
+              onboardingDone: nextSteps.length >= 5,
+            });
+          }}
+          onToast={showToast}
+          getCanvas={() => engineRef.current?.getCanvasElement() ?? null}
+        />
+      )}
+
+      {authModalOpen && (
+        <AuthRegistrationModal
+          open
+          initialMode={authModalMode}
+          currentUser={currentUser}
+          cloudSaveSlot={cloudSaveSlot}
+          rpgSave={rpgSave}
+          career={career}
+          streamerMode={webSettings.streamerMode}
+          initialReferralHandle={referralFromUrl}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthSuccess={(user, saveSlot) => {
+            setCurrentUser(user);
+            if (saveSlot) setCloudSaveSlot(saveSlot);
+            void refreshPortalBootstrap();
+          }}
+          onPullCloudSave={applyCloudSaveToClient}
+          onLogout={() => {
+            setMemorySessionToken(null);
+            setCurrentUser(null);
+            setCloudSaveSlot(null);
+            setAuthModalOpen(false);
+            showToast('Đã đăng xuất tài khoản.');
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {commandPaletteOpen && (
+        <CommandPaletteModal
+          open
+          onClose={() => setCommandPaletteOpen(false)}
+          onOpenHubTab={(tab) => {
+            setTitleScreenOpen(false);
+            setHubInitialTab(tab);
+            setOpenModal('hub');
+          }}
+          onOpenGameDrawer={(drawer) => {
+            setTitleScreenOpen(false);
+            if (drawer === 'inspector' && engineRef.current) {
+              setSceneNodes(engineRef.current.getSceneSummary());
+            }
+            if (drawer === 'audio' && engineRef.current) {
+              engineRef.current.unlockAudio();
+              setAudioSettings(engineRef.current.getAudioSettings());
+            }
+            setOpenModal(drawer);
+          }}
+          onOpenAuth={(mode) => openAuthModal(mode)}
+          onSelectHero={(heroId) => {
+            setTitleScreenOpen(false);
+            handleSelectCharacter(heroId);
+          }}
+          onSelectMap={(mapId) => {
+            setTitleScreenOpen(false);
+            handleSelectMap(mapId);
+          }}
+        />
+      )}
+
+      {deepLinkProfile && (
+        <PlayerDeepLinkProfileModal
+          profile={deepLinkProfile}
+          myPowerScore={
+            currentUser?.powerScore ??
+            rpgSave.level * 1200 +
+              rpgSave.defeatedBossIds.length * 450 +
+              rpgSave.completedScenarioIds.length * 180
+          }
+          currentUser={currentUser}
+          onClose={() => setDeepLinkProfile(null)}
+          onUserUpdated={(user) => setCurrentUser(user)}
+          onToast={showToast}
+        />
+      )}
     </div>
   );
 }

@@ -264,7 +264,11 @@ export class InteractiveBattlefield {
       const core = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.42, 0)), mat);
       core.rotation.x = Math.PI / 2;
       core.position.z = 0.45;
+      core.updateMatrix();
+      core.matrixAutoUpdate = false;
       ring.add(core);
+      ring.updateMatrix();
+      ring.matrixAutoUpdate = false;
 
       this.group.add(ring);
       this.traps.push({
@@ -308,6 +312,8 @@ export class InteractiveBattlefield {
       const disc = new THREE.Mesh(this.trackGeo(new THREE.RingGeometry(0.4, hd.radius, 24)), mat);
       disc.rotation.x = -Math.PI / 2;
       disc.position.set(hd.x, y + 0.09, hd.z);
+      disc.updateMatrix();
+      disc.matrixAutoUpdate = false;
       this.group.add(disc);
       this.hazards.push({
         id: hd.id,
@@ -406,6 +412,10 @@ export class InteractiveBattlefield {
     energySeal.scale.set(1.0, 0.25, 0.45);
     energySeal.position.set(0, 6.2, 0);
     grp.add(energySeal);
+    grp.updateMatrixWorld(true);
+    grp.traverse((obj) => {
+      if (obj !== grp) obj.matrixAutoUpdate = false;
+    });
 
     this.group.add(grp);
     const wall: DestructibleStructure = {

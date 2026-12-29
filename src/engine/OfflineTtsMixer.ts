@@ -1,3 +1,6 @@
+import { getSpeechDspAnalysis, SPEECH_SPEED_MULTIPLIER, timeCompressAudioBuffer } from './BroadcastAudioEngine';
+import { normalizeSpeechBufferInPlace, WordTiming } from './SubtitleSyncEngine';
+
 export type TtsProvider = 'edge' | 'gemini' | 'omnivoice';
 
 export interface TtsVoiceOption {
@@ -31,26 +34,63 @@ export interface OfflineTtsConfig {
   autoFitDuration: boolean;
 }
 
-export const DEFAULT_TTS_SCRIPT = [
-  '00:00 | KHÔNG THỂ TIN NỔI! Một trăm cao thủ đang lao thẳng vào nhau trong trận đại chiến điên rồ nhất hôm nay!',
-  '00:04 | Nhìn kìa anh em ơi! Boss khổng lồ vừa rơi xuống giữa bản đồ, kỹ năng nổ tung khắp bầu trời!',
-].join('\n');
+export const DEFAULT_TTS_SCRIPT = '';
 
 export const DEFAULT_OFFLINE_TTS_CONFIG: OfflineTtsConfig = {
   enabled: true,
   provider: 'edge',
   voice: 'vi-VN-NamMinhNeural',
-  rate: 1.14,
+  rate: 1.5,
   stylePrompt: 'Giọng YouTuber Việt Nam kiểu MrBeast cực kỳ năng lượng, hào hứng bùng nổ, nhấn mạnh cảm xúc kinh ngạc như người thật!',
   scriptText: DEFAULT_TTS_SCRIPT,
-  duckingStrength: 0.72,
-  voiceGain: 0.9,
+  duckingStrength: 0.46,
+  voiceGain: 1.25,
   autoFitDuration: true,
 };
+
+const TTS_CONFIG_STORAGE_KEY = 'omega_tts_config_v3';
+
+export function loadPersistedTtsConfig(): OfflineTtsConfig {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ...DEFAULT_OFFLINE_TTS_CONFIG };
+  }
+  try {
+    const raw = window.localStorage.getItem(TTS_CONFIG_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_OFFLINE_TTS_CONFIG };
+    const p = JSON.parse(raw) as Partial<OfflineTtsConfig>;
+    const parsedRate = Number(p.rate);
+    const rate = Number.isFinite(parsedRate)
+      ? Math.max(0.5, Math.min(4.0, Math.round(parsedRate * 100) / 100))
+      : DEFAULT_OFFLINE_TTS_CONFIG.rate;
+    return {
+      ...DEFAULT_OFFLINE_TTS_CONFIG,
+      ...p,
+      rate,
+      duckingStrength: Number.isFinite(Number(p.duckingStrength))
+        ? Math.max(0.18, Math.min(0.62, Number(p.duckingStrength)))
+        : DEFAULT_OFFLINE_TTS_CONFIG.duckingStrength,
+      voiceGain: Number.isFinite(Number(p.voiceGain))
+        ? Math.max(0.5, Math.min(2.0, Number(p.voiceGain)))
+        : DEFAULT_OFFLINE_TTS_CONFIG.voiceGain,
+    };
+  } catch {
+    return { ...DEFAULT_OFFLINE_TTS_CONFIG };
+  }
+}
+
+export function savePersistedTtsConfig(cfg: OfflineTtsConfig): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(TTS_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export interface ParsedScriptLine {
   text: string;
   requestedStartSec: number | null;
+  lang?: 'vi' | 'en';
 }
 
 export interface DecodedTtsSegment {
@@ -87,7 +127,15 @@ export function parseTtsScriptLines(scriptText: string): ParsedScriptLine[] {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
-    .slice(0, 32);
+    .slice(0, 200);
+
+  const extractLangTag = (raw: string): { text: string; lang?: 'vi' | 'en' } => {
+    const m = /^\[(VI|EN)\]\s*(.+)$/i.exec(raw.trim());
+    if (m) {
+      return { lang: m[1].toLowerCase() === 'en' ? 'en' : 'vi', text: m[2].trim() };
+    }
+    return { text: raw.trim() };
+  };
 
   return rawLines
     .map((line) => {
@@ -95,17 +143,27 @@ export function parseTtsScriptLines(scriptText: string): ParsedScriptLine[] {
       const mmss = /^(\d{1,2}):(\d{2}(?:\.\d+)?)\s*[|\-–]\s*(.+)$/.exec(line);
       if (mmss) {
         const startSec = Math.max(0, Number(mmss[1]) * 60 + Number(mmss[2]));
-        return { text: mmss[3].trim(), requestedStartSec: Number.isFinite(startSec) ? startSec : null };
+        const parsed = extractLangTag(mmss[3]);
+        return { text: parsed.text, lang: parsed.lang, requestedStartSec: Number.isFinite(startSec) ? startSec : null };
       }
       // Match "3.5s | text" or "3.5 | text"
       const secOnly = /^(\d+(?:\.\d+)?)s?\s*[|\-–]\s*(.+)$/.exec(line);
       if (secOnly) {
         const startSec = Math.max(0, Number(secOnly[1]));
-        return { text: secOnly[2].trim(), requestedStartSec: Number.isFinite(startSec) ? startSec : null };
+        const parsed = extractLangTag(secOnly[2]);
+        return { text: parsed.text, lang: parsed.lang, requestedStartSec: Number.isFinite(startSec) ? startSec : null };
       }
-      return { text: line, requestedStartSec: null };
+      const parsed = extractLangTag(line);
+      return { text: parsed.text, lang: parsed.lang, requestedStartSec: null };
     })
     .filter((l) => l.text.length > 0);
+}
+
+function resolveVoiceForLine(config: OfflineTtsConfig, lang?: 'vi' | 'en'): string {
+  if (config.provider !== 'edge' || !lang) return config.voice;
+  const isFemale = /HoaiMy|Aria/i.test(config.voice || '');
+  if (lang === 'en') return isFemale ? 'en-US-AriaNeural' : 'en-US-GuyNeural';
+  return isFemale ? 'vi-VN-HoaiMyNeural' : 'vi-VN-NamMinhNeural';
 }
 
 export async function fetchTtsBackendStatus(): Promise<TtsBackendStatus> {
@@ -131,10 +189,11 @@ const ttsMemoryCache = new Map<string, CachedTtsEntry>();
 const TTS_MEMORY_CACHE_MAX = 120;
 const TTS_PERSISTENT_CACHE_NAME = 'omega-tts-offline-v1';
 
-function buildTtsCacheKey(config: OfflineTtsConfig, text: string): string {
-  const rateStr = (Number.isFinite(config.rate) ? config.rate : 1.0).toFixed(2);
+function buildTtsCacheKey(config: OfflineTtsConfig, text: string, lang?: 'vi' | 'en'): string {
   const styleStr = config.provider === 'edge' ? '' : (config.stylePrompt || '').trim();
-  return `${config.provider}|${config.voice}|${rateStr}|${styleStr}|${text.trim()}`;
+  const langTag = lang || (/^en/i.test(config.voice || '') ? 'en' : 'vi');
+  // Raw 1.0x audio is cached independent of playback rate so changing Tốc độ đọc is instant (0 ms)
+  return `${config.provider}|${langTag}|${config.voice}|1.00|${styleStr}|${text.trim()}`;
 }
 
 async function hashCacheKeyToUrl(key: string): Promise<string> {
@@ -156,11 +215,15 @@ async function hashCacheKeyToUrl(key: string): Promise<string> {
 export async function synthesizeTtsSegmentsOffline(
   config: OfflineTtsConfig,
   onProgress?: (completed: number, total: number, currentLine: string) => void,
-  options?: { maxLines?: number; perLineTimeoutMs?: number; tolerateErrors?: boolean },
+  options?: { maxLines?: number; perLineTimeoutMs?: number; tolerateErrors?: boolean; totalDeadlineMs?: number },
 ): Promise<TtsSynthesisResult> {
   const maxLines = Math.max(1, options?.maxLines ?? 16);
-  const perLineTimeoutMs = Math.max(3000, options?.perLineTimeoutMs ?? 12000);
+  const perLineTimeoutMs = Math.max(8000, options?.perLineTimeoutMs ?? 18000);
   const tolerateErrors = Boolean(options?.tolerateErrors);
+  const deadlineAt =
+    typeof options?.totalDeadlineMs === 'number' && options.totalDeadlineMs > 0
+      ? Date.now() + options.totalDeadlineMs
+      : Infinity;
   const lines = parseTtsScriptLines(config.scriptText).slice(0, maxLines);
   if (lines.length === 0) {
     return {
@@ -192,21 +255,31 @@ export async function synthesizeTtsSegmentsOffline(
 
   const fetchOne = async (idx: number) => {
     const item = lines[idx];
-    const cacheKey = buildTtsCacheKey(config, item.text);
+    const lineVoice = resolveVoiceForLine(config, item.lang);
+    const cacheKey = buildTtsCacheKey({ ...config, voice: lineVoice }, item.text, item.lang);
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? window.setTimeout(() => ctrl.abort(), perLineTimeoutMs) : null;
+    const speedFactor = Number.isFinite(config.rate)
+      ? Math.max(0.5, Math.min(4.0, config.rate))
+      : SPEECH_SPEED_MULTIPLIER;
+    const compressAndMaster = (rawBuf: AudioBuffer): AudioBuffer => {
+      const processed = timeCompressAudioBuffer(rawBuf, speedFactor, decodeCtx);
+      normalizeSpeechBufferInPlace(processed);
+      return processed;
+    };
     try {
-      // 1. Instant RAM cache hit (0ms)
+      // 1. Instant RAM cache hit (0ms) — stores RAW buffer so changing speed never double-compresses!
       const memHit = ttsMemoryCache.get(cacheKey);
       if (memHit) {
         rememberTtsCache(cacheKey, memHit);
+        const audioBuffer = compressAndMaster(memHit.audioBuffer);
         providerSummary = memHit.providerUsed;
         totalBytes += memHit.byteLength;
-        totalSpeechSec += memHit.audioBuffer.duration;
+        totalSpeechSec += audioBuffer.duration;
         ordered[idx] = {
           text: item.text,
           requestedStartSec: item.requestedStartSec,
-          audioBuffer: memHit.audioBuffer,
+          audioBuffer,
           byteLength: memHit.byteLength,
           providerUsed: `${memHit.providerUsed} (cache)`,
           voiceUsed: memHit.voiceUsed,
@@ -222,23 +295,29 @@ export async function synthesizeTtsSegmentsOffline(
           const stored = await store.match(cacheUrl);
           if (stored && stored.ok) {
             const arr = await stored.arrayBuffer();
-            if (arr.byteLength > 0) {
-              const audioBuffer = await decodeCtx.decodeAudioData(arr.slice(0));
-              const providerUsed = stored.headers.get('X-TTS-Provider') || config.provider;
-              const voiceUsed = stored.headers.get('X-TTS-Voice') || config.voice;
-              rememberTtsCache(cacheKey, { audioBuffer, byteLength: arr.byteLength, providerUsed, voiceUsed });
-              providerSummary = providerUsed;
-              totalBytes += arr.byteLength;
-              totalSpeechSec += audioBuffer.duration;
-              ordered[idx] = {
-                text: item.text,
-                requestedStartSec: item.requestedStartSec,
-                audioBuffer,
-                byteLength: arr.byteLength,
-                providerUsed: `${providerUsed} (disk-cache)`,
-                voiceUsed,
-              };
-              return;
+            if (arr.byteLength > 64) {
+              try {
+                const rawAudioBuffer = await decodeCtx.decodeAudioData(arr.slice(0));
+                const audioBuffer = compressAndMaster(rawAudioBuffer);
+                const providerUsed = stored.headers.get('X-TTS-Provider') || config.provider;
+                const voiceUsed = stored.headers.get('X-TTS-Voice') || lineVoice;
+                rememberTtsCache(cacheKey, { audioBuffer: rawAudioBuffer, byteLength: arr.byteLength, providerUsed, voiceUsed });
+                providerSummary = providerUsed;
+                totalBytes += arr.byteLength;
+                totalSpeechSec += audioBuffer.duration;
+                ordered[idx] = {
+                  text: item.text,
+                  requestedStartSec: item.requestedStartSec,
+                  audioBuffer,
+                  byteLength: arr.byteLength,
+                  providerUsed: `${providerUsed} (disk-cache)`,
+                  voiceUsed,
+                };
+                return;
+              } catch {
+                // Self-heal corrupted CacheStorage entry so fresh bytes are fetched
+                store.delete(cacheUrl).catch(() => {});
+              }
             }
           }
         } catch {
@@ -246,37 +325,59 @@ export async function synthesizeTtsSegmentsOffline(
         }
       }
 
-      const response = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl?.signal,
-        body: JSON.stringify({
-          text: item.text,
-          provider: config.provider,
-          voice: config.voice,
-          rate: config.rate,
-          style: config.stylePrompt,
-        }),
-      });
-
-      if (!response.ok) {
-        let errMsg = `HTTP ${response.status}`;
+      let arrayBuf: ArrayBuffer | null = null;
+      let providerUsed: string = config.provider;
+      let voiceUsed: string = lineVoice;
+      let contentType = 'audio/mpeg';
+      let lastFetchErr: Error | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const j = (await response.json()) as { error?: string };
-          if (j?.error) errMsg = j.error;
-        } catch {
-          // Ignore parse error
+          const response = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ctrl?.signal,
+            body: JSON.stringify({
+              text: item.text,
+              provider: config.provider,
+              voice: lineVoice,
+              language: item.lang === 'en' ? 'en-US' : item.lang === 'vi' ? 'vi-VN' : undefined,
+              rate: 1.0,
+              style: config.stylePrompt,
+            }),
+          });
+
+          if (!response.ok) {
+            let errMsg = `HTTP ${response.status}`;
+            try {
+              const j = (await response.json()) as { error?: string };
+              if (j?.error) errMsg = j.error;
+            } catch {
+              // Ignore parse error
+            }
+            throw new Error(errMsg);
+          }
+
+          const ab = await response.arrayBuffer();
+          if (ab.byteLength < 64) {
+            throw new Error('Dịch vụ TTS trả về dữ liệu âm thanh rỗng.');
+          }
+          arrayBuf = ab;
+          providerUsed = response.headers.get('X-TTS-Provider') || config.provider;
+          voiceUsed = response.headers.get('X-TTS-Voice') || lineVoice;
+          contentType = response.headers.get('Content-Type') || 'audio/mpeg';
+          break;
+        } catch (fetchErr) {
+          lastFetchErr = fetchErr instanceof Error ? fetchErr : new Error(String(fetchErr));
+          if (attempt === 0 && !ctrl?.signal.aborted) {
+            await new Promise((r) => setTimeout(r, 260));
+          } else {
+            break;
+          }
         }
-        throw new Error(errMsg);
       }
-
-      const arrayBuf = await response.arrayBuffer();
-      if (arrayBuf.byteLength === 0) {
-        throw new Error('Dịch vụ TTS trả về dữ liệu âm thanh rỗng.');
+      if (!arrayBuf) {
+        throw lastFetchErr || new Error('Không tải được âm thanh TTS.');
       }
-
-      const providerUsed = response.headers.get('X-TTS-Provider') || config.provider;
-      const voiceUsed = response.headers.get('X-TTS-Voice') || config.voice;
 
       if (typeof caches !== 'undefined') {
         caches
@@ -284,9 +385,9 @@ export async function synthesizeTtsSegmentsOffline(
           .then((store) =>
             store.put(
               cacheUrl,
-              new Response(arrayBuf.slice(0), {
+              new Response(arrayBuf!.slice(0), {
                 headers: {
-                  'Content-Type': response.headers.get('Content-Type') || 'audio/mpeg',
+                  'Content-Type': contentType,
                   'X-TTS-Provider': providerUsed,
                   'X-TTS-Voice': voiceUsed,
                 },
@@ -296,8 +397,16 @@ export async function synthesizeTtsSegmentsOffline(
           .catch(() => {});
       }
 
-      const audioBuffer = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
-      rememberTtsCache(cacheKey, { audioBuffer, byteLength: arrayBuf.byteLength, providerUsed, voiceUsed });
+      let rawAudioBuffer: AudioBuffer;
+      try {
+        rawAudioBuffer = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+      } catch {
+        // Fallback isolated context in case concurrent decode hiccuped
+        const fallbackCtx = new OfflineAudioContext(1, 2, 24000);
+        rawAudioBuffer = await fallbackCtx.decodeAudioData(arrayBuf.slice(0));
+      }
+      const audioBuffer = compressAndMaster(rawAudioBuffer);
+      rememberTtsCache(cacheKey, { audioBuffer: rawAudioBuffer, byteLength: arrayBuf.byteLength, providerUsed, voiceUsed });
 
       providerSummary = providerUsed;
       totalBytes += arrayBuf.byteLength;
@@ -326,13 +435,14 @@ export async function synthesizeTtsSegmentsOffline(
   };
 
   onProgress?.(0, lines.length, lines[0].text);
-  const concurrency = Math.min(3, lines.length);
+  // Match server Edge TTS 2-lane pool so requests never queue behind 4+ others and time out!
+  const concurrency = Math.min(config.provider === 'edge' ? 2 : 3, lines.length);
   let nextIdx = 0;
   const workers: Array<Promise<void>> = [];
   for (let w = 0; w < concurrency; w++) {
     workers.push(
       (async () => {
-        while (nextIdx < lines.length) {
+        while (nextIdx < lines.length && Date.now() < deadlineAt) {
           const cur = nextIdx++;
           await fetchOne(cur);
         }
@@ -355,11 +465,68 @@ export async function synthesizeTtsSegmentsOffline(
   };
 }
 
-interface PlacedSegment {
+export interface PlacedTtsSegment {
   seg: DecodedTtsSegment;
   startSec: number;
   endSec: number;
   playbackRate: number;
+  slotIndex?: number;
+}
+
+export interface SyncedSubtitlePlacement {
+  slotIndex: number;
+  startSec: number;
+  endSec: number;
+  wordTimings: WordTiming[];
+  text: string;
+}
+
+export function computePlacedTtsTimeline(
+  durationSec: number,
+  segments: DecodedTtsSegment[],
+  config: OfflineTtsConfig,
+  slotIndices?: number[],
+): PlacedTtsSegment[] {
+  const placed: PlacedTtsSegment[] = [];
+  if (segments.length === 0 || durationSec <= 0.1) return placed;
+  let cursor = 0.08;
+  const targetRate = Number.isFinite(config.rate) ? Math.max(0.95, Math.min(4.0, config.rate)) : 1.24;
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const requested = seg.requestedStartSec !== null ? Math.max(0.05, seg.requestedStartSec) : cursor;
+    // Prevent overlaps with previous spoken line while staying tightly anchored to requested slot time
+    const desiredStart = Math.max(cursor, requested);
+    if (desiredStart >= durationSec - 0.12) continue;
+
+    const dsp = getSpeechDspAnalysis(seg.audioBuffer);
+    const activeDur = Math.max(0.16, dsp.trimEndSec - dsp.trimStartSec);
+    // Speed was already applied cleanly via WSOLA timeCompressAudioBuffer(rawBuf, config.rate)
+    let playbackRate = 1.0;
+    let effectiveDur = activeDur;
+
+    // Fit cleanly inside remaining video duration if autoFitDuration is enabled
+    const remaining = Math.max(0.2, durationSec - 0.06 - desiredStart);
+    if (config.autoFitDuration && effectiveDur > remaining) {
+      const neededRate = activeDur / remaining;
+      playbackRate = Math.min(4.0, Math.max(playbackRate, neededRate));
+      effectiveDur = Math.min(remaining, activeDur / playbackRate);
+    } else {
+      effectiveDur = Math.min(remaining, effectiveDur);
+    }
+    void targetRate;
+
+    const endSec = Math.min(durationSec - 0.02, desiredStart + effectiveDur);
+    placed.push({
+      seg,
+      startSec: desiredStart,
+      endSec,
+      playbackRate,
+      slotIndex: slotIndices ? slotIndices[i] : i,
+    });
+    cursor = endSec + 0.08;
+  }
+  return placed;
 }
 
 export function scheduleTtsWithAutoDucking(
@@ -372,41 +539,16 @@ export function scheduleTtsWithAutoDucking(
   config: OfflineTtsConfig,
   windowStartSec = 0,
   windowDurSec = durationSec,
+  prePlaced?: PlacedTtsSegment[],
+  pocketFilters?: { musicPocket?: BiquadFilterNode | null; sfxPocket?: BiquadFilterNode | null },
 ): { placedCount: number } {
-  if (segments.length === 0 || durationSec <= 0.1 || windowDurSec <= 0.02) return { placedCount: 0 };
+  if (segments.length === 0 && (!prePlaced || prePlaced.length === 0)) return { placedCount: 0 };
+  if (durationSec <= 0.1 || windowDurSec <= 0.02) return { placedCount: 0 };
 
-  const placed: PlacedSegment[] = [];
-  let cursor = 0.25;
-
-  // Initial sequential/timestamp placement across full clip timeline
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
-    const desiredStart = seg.requestedStartSec !== null ? Math.max(0.05, seg.requestedStartSec) : cursor;
-    if (desiredStart >= durationSec - 0.12) continue;
-
-    const rawDur = seg.audioBuffer.duration;
-    let playbackRate = 1.0;
-    let effectiveDur = rawDur;
-
-    // Fit cleanly inside remaining video duration if autoFitDuration is enabled
-    const remaining = Math.max(0.2, durationSec - 0.08 - desiredStart);
-    if (config.autoFitDuration && rawDur > remaining) {
-      const ratio = rawDur / remaining;
-      playbackRate = Math.min(1.28, Math.max(1.0, ratio));
-      effectiveDur = Math.min(remaining, rawDur / playbackRate);
-    } else {
-      effectiveDur = Math.min(remaining, rawDur);
-    }
-
-    const endSec = Math.min(durationSec - 0.02, desiredStart + effectiveDur);
-    placed.push({
-      seg,
-      startSec: desiredStart,
-      endSec,
-      playbackRate,
-    });
-    cursor = endSec + 0.26;
-  }
+  const placed =
+    prePlaced && prePlaced.length > 0
+      ? prePlaced
+      : computePlacedTtsTimeline(durationSec, segments, config);
 
   if (placed.length === 0) return { placedCount: 0 };
 
@@ -416,30 +558,56 @@ export function scheduleTtsWithAutoDucking(
   // Schedule each decoded AudioBuffer slice overlapping [windowStartSec, winEndSec]
   for (let i = 0; i < placed.length; i++) {
     const p = placed[i];
+    const buf = p.seg.audioBuffer;
+    if (!buf || !Number.isFinite(buf.duration) || buf.duration <= 0.02) continue;
     const overlapStart = Math.max(p.startSec, windowStartSec);
     const overlapEnd = Math.min(p.endSec, winEndSec);
     if (overlapEnd - overlapStart <= 0.015) continue;
 
+    const dsp = getSpeechDspAnalysis(buf);
+    const safeRate = Number.isFinite(p.playbackRate) ? Math.max(0.5, Math.min(4.0, p.playbackRate)) : 1.0;
+    const localStart = Math.max(0, Math.min(windowDurSec - 0.01, overlapStart - windowStartSec));
+    const localEnd = Math.max(localStart + 0.01, Math.min(windowDurSec, overlapEnd - windowStartSec));
+    // Start right on syllable 1 using dead-air trim offset
+    const audioOffset = Math.max(
+      0,
+      Math.min(buf.duration - 0.015, dsp.trimStartSec + (overlapStart - p.startSec) * safeRate),
+    );
+    const maxPlaySrcDur = Math.max(0.01, Math.min(buf.duration, dsp.trimEndSec) - audioOffset);
+    if (maxPlaySrcDur <= 0.01) continue;
+    const audioPlayDur = Math.min(maxPlaySrcDur, Math.max(0.01, (overlapEnd - overlapStart) * safeRate));
+
     localPlacedCount++;
-    const localStart = overlapStart - windowStartSec;
-    const localEnd = overlapEnd - windowStartSec;
-    const audioOffset = Math.max(0, (overlapStart - p.startSec) * p.playbackRate);
-    const maxPlaySrcDur = Math.max(0.01, p.seg.audioBuffer.duration - audioOffset);
-    const audioPlayDur = Math.min(maxPlaySrcDur, Math.max(0.015, (overlapEnd - overlapStart) * p.playbackRate));
-
     const src = offlineCtx.createBufferSource();
-    src.buffer = p.seg.audioBuffer;
-    src.playbackRate.setValueAtTime(p.playbackRate, localStart);
+    src.buffer = buf;
+    src.playbackRate.setValueAtTime(safeRate, localStart);
 
+    // Every buffer is BS.1770 K-weighted leveled to -15.5 LUFS, so broadband gain is unified 1.0!
+    // Apply only the exact per-clip adaptive clarity EQ boost needed to match EN & VI seamlessly.
     const lineGain = offlineCtx.createGain();
     lineGain.gain.setValueAtTime(1.0, localStart);
-    // Clean tail fade only at true end of the speech segment
     if (overlapEnd >= p.endSec - 0.01 && localEnd - localStart > 0.08) {
-      lineGain.gain.setValueAtTime(1.0, Math.max(localStart, localEnd - 0.04));
-      lineGain.gain.linearRampToValueAtTime(0.001, localEnd);
+      const fadeStart = Math.max(localStart, localEnd - 0.035);
+      lineGain.gain.setValueAtTime(1.0, fadeStart);
+      lineGain.gain.linearRampToValueAtTime(0.001, Math.max(fadeStart + 0.005, localEnd));
     }
 
-    src.connect(lineGain).connect(voiceBus);
+    if ((dsp.clarityBoostDb > 0.3 || dsp.airBoostDb > 0.3) && typeof offlineCtx.createBiquadFilter === 'function') {
+      const adaptPres = offlineCtx.createBiquadFilter();
+      adaptPres.type = 'peaking';
+      adaptPres.frequency.setValueAtTime(2200, localStart);
+      adaptPres.Q.setValueAtTime(0.85, localStart);
+      adaptPres.gain.setValueAtTime(dsp.clarityBoostDb, localStart);
+
+      const adaptAir = offlineCtx.createBiquadFilter();
+      adaptAir.type = 'highshelf';
+      adaptAir.frequency.setValueAtTime(4800, localStart);
+      adaptAir.gain.setValueAtTime(dsp.airBoostDb, localStart);
+
+      src.connect(adaptPres).connect(adaptAir).connect(lineGain).connect(voiceBus);
+    } else {
+      src.connect(lineGain).connect(voiceBus);
+    }
     src.start(localStart, audioOffset, audioPlayDur);
   }
 
@@ -458,58 +626,69 @@ export function scheduleTtsWithAutoDucking(
     }
   }
 
-  const duckStrength = Math.max(0.2, Math.min(0.92, config.duckingStrength));
-  const musicDuckGain = Math.max(0.08, 1 - duckStrength);
-  const sfxDuckGain = Math.max(0.35, 1 - duckStrength * 0.45);
+  const duckStrength = Math.max(0.18, Math.min(0.62, Number.isFinite(config.duckingStrength) ? config.duckingStrength : 0.46));
+  const musicDuckGain = Math.max(0.46, 1 - duckStrength * 0.85);
+  const sfxDuckGain = Math.max(0.68, 1 - duckStrength * 0.48);
+
+  const scheduleParamDuck = (
+    param: AudioParam,
+    baseVal: number,
+    duckVal: number,
+    padIn: number,
+    rampIn: number,
+    padOut: number,
+    rampOut: number,
+  ) => {
+    param.setValueAtTime(baseVal, 0);
+    let lastT = 0;
+    for (const w of merged) {
+      if (w.end < windowStartSec - 0.2 || w.start > winEndSec + 0.2) continue;
+      const ws = w.start - windowStartSec;
+      const we = w.end - windowStartSec;
+      if (ws < 0 && we > 0) {
+        param.setValueAtTime(duckVal, 0);
+      }
+      const rampInStart = Math.max(lastT, Math.min(windowDurSec, ws - padIn));
+      const holdStart = Math.max(rampInStart, Math.min(windowDurSec, ws + rampIn));
+      const holdEnd = Math.max(holdStart, Math.min(windowDurSec, we - padOut));
+      const restoreEnd = Math.max(holdEnd, Math.min(windowDurSec, we + rampOut));
+
+      if (ws >= 0 && rampInStart < windowDurSec) {
+        param.setValueAtTime(baseVal, rampInStart);
+        if (holdStart > rampInStart) {
+          param.linearRampToValueAtTime(duckVal, holdStart);
+        } else {
+          param.setValueAtTime(duckVal, holdStart);
+        }
+      }
+      param.setValueAtTime(duckVal, holdEnd);
+      if (we <= windowDurSec) {
+        if (restoreEnd > holdEnd) {
+          param.linearRampToValueAtTime(baseVal, restoreEnd);
+        } else {
+          param.setValueAtTime(baseVal, restoreEnd);
+        }
+        lastT = restoreEnd;
+      } else {
+        lastT = holdEnd;
+      }
+    }
+  };
 
   if (musicBus) {
-    musicBus.gain.setValueAtTime(1.0, 0);
-    for (const w of merged) {
-      if (w.end < windowStartSec - 0.2 || w.start > winEndSec + 0.2) continue;
-      const ws = w.start - windowStartSec;
-      const we = w.end - windowStartSec;
-      if (ws < 0 && we > 0) {
-        musicBus.gain.setValueAtTime(musicDuckGain, 0);
-      }
-      const rampInStart = Math.max(0, Math.min(windowDurSec, ws - 0.05));
-      const holdStart = Math.max(0, Math.min(windowDurSec, ws + 0.07));
-      const holdEnd = Math.max(holdStart, Math.min(windowDurSec, we - 0.16));
-      const restoreEnd = Math.max(holdEnd, Math.min(windowDurSec, we + 0.14));
-
-      if (ws >= 0) {
-        musicBus.gain.setValueAtTime(1.0, rampInStart);
-        musicBus.gain.linearRampToValueAtTime(musicDuckGain, holdStart);
-      }
-      musicBus.gain.setValueAtTime(musicDuckGain, holdEnd);
-      if (we <= windowDurSec) {
-        musicBus.gain.linearRampToValueAtTime(1.0, restoreEnd);
-      }
-    }
+    const baseMusic = Math.max(0.2, musicBus.gain.value || 1.0);
+    scheduleParamDuck(musicBus.gain, baseMusic, baseMusic * musicDuckGain, 0.05, 0.07, 0.14, 0.12);
   }
-
   if (sfxBus) {
-    sfxBus.gain.setValueAtTime(1.0, 0);
-    for (const w of merged) {
-      if (w.end < windowStartSec - 0.2 || w.start > winEndSec + 0.2) continue;
-      const ws = w.start - windowStartSec;
-      const we = w.end - windowStartSec;
-      if (ws < 0 && we > 0) {
-        sfxBus.gain.setValueAtTime(sfxDuckGain, 0);
-      }
-      const rampInStart = Math.max(0, Math.min(windowDurSec, ws - 0.04));
-      const holdStart = Math.max(0, Math.min(windowDurSec, ws + 0.06));
-      const holdEnd = Math.max(holdStart, Math.min(windowDurSec, we - 0.12));
-      const restoreEnd = Math.max(holdEnd, Math.min(windowDurSec, we + 0.12));
-
-      if (ws >= 0) {
-        sfxBus.gain.setValueAtTime(1.0, rampInStart);
-        sfxBus.gain.linearRampToValueAtTime(sfxDuckGain, holdStart);
-      }
-      sfxBus.gain.setValueAtTime(sfxDuckGain, holdEnd);
-      if (we <= windowDurSec) {
-        sfxBus.gain.linearRampToValueAtTime(1.0, restoreEnd);
-      }
-    }
+    const baseSfx = Math.max(0.4, sfxBus.gain.value || 1.0);
+    scheduleParamDuck(sfxBus.gain, baseSfx, baseSfx * sfxDuckGain, 0.04, 0.06, 0.10, 0.10);
+  }
+  // Dynamic spectral vocal-pocket sidechain ducking @ 2.2 kHz keeps bass & booms punchy while voices cut right through!
+  if (pocketFilters?.musicPocket) {
+    scheduleParamDuck(pocketFilters.musicPocket.gain, 0.0, -4.5, 0.05, 0.06, 0.14, 0.12);
+  }
+  if (pocketFilters?.sfxPocket) {
+    scheduleParamDuck(pocketFilters.sfxPocket.gain, 0.0, -3.5, 0.04, 0.05, 0.12, 0.11);
   }
 
   return { placedCount: localPlacedCount };

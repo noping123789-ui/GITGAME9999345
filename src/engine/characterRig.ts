@@ -7,7 +7,117 @@ import { EvolutionTier, getEvolutionTier } from './EvolutionDatabase';
 import { ProceduralTextureSet } from './textures';
 import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { getWeaponById } from './EquipmentDatabase';
-import { buildOrnateWeaponMeshes } from './WeaponMeshBuilder';
+import { buildOrnateWeaponMeshes, mergeStaticMeshesByMaterial } from './WeaponMeshBuilder';
+
+function markSharedGeo<T extends THREE.BufferGeometry>(g: T): T {
+  g.userData.shared = true;
+  return g;
+}
+
+interface HeroSharedGeos {
+  shadowGeo: THREE.PlaneGeometry;
+  teamRingGeo: THREE.RingGeometry;
+  evoRingGeo: THREE.RingGeometry;
+  shieldGeo: THREE.SphereGeometry;
+  pelvisGeo: THREE.CylinderGeometry;
+  beltGeo: THREE.BoxGeometry;
+  beltGemGeo: THREE.OctahedronGeometry;
+  torsoCoreGeo: THREE.CylinderGeometry;
+  capeClaspGeo: THREE.BoxGeometry;
+  capeSeg1Geo: THREE.BoxGeometry;
+  capeSeg2Geo: THREE.BoxGeometry;
+  flightWingLGeos: THREE.ConeGeometry[];
+  flightWingRGeos: THREE.ConeGeometry[];
+  headGeo: THREE.BoxGeometry;
+  eyeGeo: THREE.BoxGeometry;
+  upperArmGeo: THREE.CylinderGeometry;
+  vambraceGeo: THREE.CylinderGeometry;
+  gloveGeo: THREE.BoxGeometry;
+  thighGeo: THREE.CylinderGeometry;
+  cuisseGeo: THREE.BoxGeometry;
+  greaveGeo: THREE.CylinderGeometry;
+  thrusterGeo: THREE.ConeGeometry;
+  footRingGeo: THREE.TorusGeometry;
+}
+
+let _sharedHeroGeos: HeroSharedGeos | null = null;
+function getSharedHeroGeos(): HeroSharedGeos {
+  if (_sharedHeroGeos) return _sharedHeroGeos;
+  const shadowGeo = markSharedGeo(new THREE.PlaneGeometry(1.65, 1.65));
+  shadowGeo.rotateX(-Math.PI / 2);
+  const teamRingGeo = markSharedGeo(new THREE.RingGeometry(0.72, 0.9, 28));
+  teamRingGeo.rotateX(-Math.PI / 2);
+  const evoRingGeo = markSharedGeo(new THREE.RingGeometry(1.05, 1.32, 32));
+  evoRingGeo.rotateX(-Math.PI / 2);
+  const thrusterGeo = markSharedGeo(new THREE.ConeGeometry(0.12, 0.65, 8));
+  thrusterGeo.translate(0, -0.32, 0);
+
+  const bladeLengths = [1.45, 1.15, 0.85];
+  const makeFlightSet = (side: -1 | 1) =>
+    bladeLengths.map((len) => {
+      const g = markSharedGeo(new THREE.ConeGeometry(0.11, len, 4));
+      g.rotateZ(side * -Math.PI * 0.5);
+      return g;
+    });
+
+  _sharedHeroGeos = {
+    shadowGeo,
+    teamRingGeo,
+    evoRingGeo,
+    shieldGeo: markSharedGeo(new THREE.SphereGeometry(1.42, 20, 14)),
+    pelvisGeo: markSharedGeo(new THREE.CylinderGeometry(0.24, 0.21, 0.24, 8)),
+    beltGeo: markSharedGeo(new THREE.BoxGeometry(0.52, 0.1, 0.33)),
+    beltGemGeo: markSharedGeo(new THREE.OctahedronGeometry(0.075, 0)),
+    torsoCoreGeo: markSharedGeo(new THREE.CylinderGeometry(0.27, 0.21, 0.5, 8)),
+    capeClaspGeo: markSharedGeo(new THREE.BoxGeometry(0.46, 0.07, 0.06)),
+    capeSeg1Geo: markSharedGeo(new THREE.BoxGeometry(0.58, 0.58, 0.028)),
+    capeSeg2Geo: markSharedGeo(new THREE.BoxGeometry(0.72, 0.62, 0.022)),
+    flightWingLGeos: makeFlightSet(-1),
+    flightWingRGeos: makeFlightSet(1),
+    headGeo: markSharedGeo(new THREE.BoxGeometry(0.28, 0.3, 0.28)),
+    eyeGeo: markSharedGeo(new THREE.BoxGeometry(0.055, 0.036, 0.02)),
+    upperArmGeo: markSharedGeo(new THREE.CylinderGeometry(0.088, 0.075, 0.32, 8)),
+    vambraceGeo: markSharedGeo(new THREE.CylinderGeometry(0.085, 0.068, 0.3, 8)),
+    gloveGeo: markSharedGeo(new THREE.BoxGeometry(0.12, 0.12, 0.12)),
+    thighGeo: markSharedGeo(new THREE.CylinderGeometry(0.115, 0.092, 0.42, 8)),
+    cuisseGeo: markSharedGeo(new THREE.BoxGeometry(0.2, 0.27, 0.22)),
+    greaveGeo: markSharedGeo(new THREE.CylinderGeometry(0.098, 0.078, 0.4, 8)),
+    thrusterGeo,
+    footRingGeo: markSharedGeo(new THREE.TorusGeometry(0.24, 0.018, 6, 16)),
+  };
+  return _sharedHeroGeos;
+}
+
+const _sharedFeatherCache = new Map<string, THREE.ExtrudeGeometry>();
+function getSharedFeatherGeo(side: -1 | 1, len: number, wid: number): THREE.ExtrudeGeometry {
+  const key = `${side}_${len.toFixed(2)}_${wid.toFixed(2)}`;
+  const cached = _sharedFeatherCache.get(key);
+  if (cached) return cached;
+  const shape = new THREE.Shape();
+  if (side === 1) {
+    shape.moveTo(0, 0);
+    shape.quadraticCurveTo(len * 0.48, wid * 0.85, len, wid * 0.18);
+    shape.quadraticCurveTo(len * 0.52, -wid * 0.38, 0, -wid * 0.12);
+  } else {
+    shape.moveTo(0, 0);
+    shape.quadraticCurveTo(-len * 0.52, -wid * 0.38, -len, wid * 0.18);
+    shape.quadraticCurveTo(-len * 0.48, wid * 0.85, 0, -wid * 0.12);
+  }
+  shape.closePath();
+  const geo = markSharedGeo(
+    new THREE.ExtrudeGeometry(shape, {
+      depth: 0.018,
+      bevelEnabled: true,
+      bevelSegments: 1,
+      steps: 1,
+      bevelSize: 0.008,
+      bevelThickness: 0.008,
+    }),
+  );
+  geo.computeVertexNormals();
+  _sharedFeatherCache.set(key, geo);
+  return geo;
+}
 
 export interface CombatAnimLayer {
   style: CombatAnimStyle;
@@ -87,6 +197,9 @@ export interface HeroRig {
   weaponSocket: THREE.Group;
   getWeaponTipWorld: (out: THREE.Vector3) => THREE.Vector3;
   getWeaponBaseWorld: (out: THREE.Vector3) => THREE.Vector3;
+  getLeftFootWorld?: (out: THREE.Vector3) => THREE.Vector3;
+  getRightFootWorld?: (out: THREE.Vector3) => THREE.Vector3;
+  consumeFootstepSide?: () => 'left' | 'right' | null;
   applyAppearance: (appearance: FighterAppearance) => void;
   setEvolutionTier: (tier: EvolutionTier) => void;
   setShieldVisible: (visible: boolean) => void;
@@ -129,14 +242,14 @@ export function createHeroRig(
   let spinWasActive = false;
   let spinAngularVel = 0;
   let spinDirLocked = 1;
+  let pendingFootstepSide: 'left' | 'right' | null = null;
+  let prevGaitSin = 0;
+  let gaitActiveLastFrame = false;
 
   const geosToDispose: THREE.BufferGeometry[] = [];
   const matsToDispose: THREE.Material[] = [];
+  const sharedGeos = getSharedHeroGeos();
 
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    geosToDispose.push(g);
-    return g;
-  };
   const trackMat = <T extends THREE.Material>(m: T): T => {
     matsToDispose.push(m);
     return m;
@@ -242,8 +355,6 @@ export function createHeroRig(
   );
 
   // Contact Shadow
-  const shadowGeo = trackGeo(new THREE.PlaneGeometry(1.65, 1.65));
-  shadowGeo.rotateX(-Math.PI / 2);
   const shadowMat = trackMat(
     new THREE.MeshBasicMaterial({
       map: textures.contactShadow,
@@ -252,13 +363,11 @@ export function createHeroRig(
       depthWrite: false,
     }),
   );
-  const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+  const contactShadow = new THREE.Mesh(sharedGeos.shadowGeo, shadowMat);
   contactShadow.position.y = 0.03;
   root.add(contactShadow);
 
   // Team Ring Indicator at Feet
-  const teamRingGeo = trackGeo(new THREE.RingGeometry(0.72, 0.9, 28));
-  teamRingGeo.rotateX(-Math.PI / 2);
   const teamRingMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
@@ -268,14 +377,12 @@ export function createHeroRig(
       depthWrite: false,
     }),
   );
-  const teamRing = new THREE.Mesh(teamRingGeo, teamRingMat);
+  const teamRing = new THREE.Mesh(sharedGeos.teamRingGeo, teamRingMat);
   teamRing.position.y = 0.05;
   teamRing.visible = false;
   root.add(teamRing);
 
   // Evolution Ground Aura Ring (visible Tier 2..7)
-  const evoRingGeo = trackGeo(new THREE.RingGeometry(1.05, 1.32, 32));
-  evoRingGeo.rotateX(-Math.PI / 2);
   const evoRingMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: new THREE.Color(currentAuraHex),
@@ -286,13 +393,12 @@ export function createHeroRig(
       depthWrite: false,
     }),
   );
-  const evoRing = new THREE.Mesh(evoRingGeo, evoRingMat);
+  const evoRing = new THREE.Mesh(sharedGeos.evoRingGeo, evoRingMat);
   evoRing.position.y = 0.045;
   evoRing.visible = false;
   root.add(evoRing);
 
   // Translucent Deforming Energy Shield Dome
-  const shieldGeo = trackGeo(new THREE.SphereGeometry(1.42, 20, 14));
   const shieldMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xfacc15,
@@ -303,7 +409,7 @@ export function createHeroRig(
       depthWrite: false,
     }),
   );
-  const shieldDome = new THREE.Mesh(shieldGeo, shieldMat);
+  const shieldDome = new THREE.Mesh(sharedGeos.shieldGeo, shieldMat);
   shieldDome.position.y = 1.18;
   shieldDome.visible = false;
   root.add(shieldDome);
@@ -314,14 +420,14 @@ export function createHeroRig(
   hips.position.y = 1.03;
   root.add(hips);
 
-  const pelvisMesh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.21, 0.24, 8)), darkUnderMat);
+  const pelvisMesh = new THREE.Mesh(sharedGeos.pelvisGeo, darkUnderMat);
   hips.add(pelvisMesh);
 
-  const beltMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.52, 0.1, 0.33)), accentMat);
+  const beltMesh = new THREE.Mesh(sharedGeos.beltGeo, accentMat);
   beltMesh.position.y = 0.08;
   hips.add(beltMesh);
 
-  const beltGem = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.075, 0)), weaponGlowMat);
+  const beltGem = new THREE.Mesh(sharedGeos.beltGemGeo, weaponGlowMat);
   beltGem.position.set(0, 0.08, 0.18);
   hips.add(beltGem);
 
@@ -335,7 +441,7 @@ export function createHeroRig(
   chest.position.y = 0.28;
   spine.add(chest);
 
-  const torsoCore = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.27, 0.21, 0.5, 8)), darkUnderMat);
+  const torsoCore = new THREE.Mesh(sharedGeos.torsoCoreGeo, darkUnderMat);
   torsoCore.position.y = -0.02;
   torsoCore.scale.set(1.0, 1.0, 0.68);
   torsoCore.castShadow = castRealShadow;
@@ -351,18 +457,18 @@ export function createHeroRig(
   capePivot.position.set(0, 0.22, -0.18);
   chest.add(capePivot);
 
-  const capeClasp = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.07, 0.06)), accentMat);
+  const capeClasp = new THREE.Mesh(sharedGeos.capeClaspGeo, accentMat);
   capeClasp.position.set(0, 0, -0.01);
   capePivot.add(capeClasp);
 
-  const capeSeg1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.58, 0.58, 0.028)), capeMat);
+  const capeSeg1 = new THREE.Mesh(sharedGeos.capeSeg1Geo, capeMat);
   capeSeg1.position.set(0, -0.29, -0.02);
   capePivot.add(capeSeg1);
 
   const capeSeg2Pivot = new THREE.Group();
   capeSeg2Pivot.position.set(0, -0.58, 0);
   capePivot.add(capeSeg2Pivot);
-  const capeSeg2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.72, 0.62, 0.022)), capeMat);
+  const capeSeg2 = new THREE.Mesh(sharedGeos.capeSeg2Geo, capeMat);
   capeSeg2.position.set(0, -0.31, -0.01);
   capeSeg2Pivot.add(capeSeg2);
 
@@ -390,14 +496,17 @@ export function createHeroRig(
     const wg = new THREE.Group();
     const bladeLengths = [1.45, 1.15, 0.85];
     const angles = [0.38, 0.75, 1.14];
+    const geoList = side === -1 ? sharedGeos.flightWingLGeos : sharedGeos.flightWingRGeos;
     for (let k = 0; k < 3; k++) {
-      const featherGeo = trackGeo(new THREE.ConeGeometry(0.11, bladeLengths[k], 4));
-      featherGeo.rotateZ(side * -Math.PI * 0.5);
-      const feather = new THREE.Mesh(featherGeo, wingEnergyMat);
+      const feather = new THREE.Mesh(geoList[k], wingEnergyMat);
       feather.scale.set(1, 0.35, 0.42);
       feather.position.set(side * (bladeLengths[k] * 0.52), 0.38 - k * 0.25, -k * 0.04);
       feather.rotation.z = side * angles[k];
       wg.add(feather);
+    }
+    mergeStaticMeshesByMaterial(wg);
+    if (wg.children[0] && (wg.children[0] as THREE.Mesh).isMesh) {
+      geosToDispose.push((wg.children[0] as THREE.Mesh).geometry);
     }
     return wg;
   };
@@ -415,14 +524,13 @@ export function createHeroRig(
   head.position.set(0, 0.34, 0);
   chest.add(head);
 
-  const headMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.3, 0.28)), skinMat);
+  const headMesh = new THREE.Mesh(sharedGeos.headGeo, skinMat);
   headMesh.position.y = 0.16;
   head.add(headMesh);
 
-  const eyeGeo = trackGeo(new THREE.BoxGeometry(0.055, 0.036, 0.02));
-  const eyeL = new THREE.Mesh(eyeGeo, weaponGlowMat);
+  const eyeL = new THREE.Mesh(sharedGeos.eyeGeo, weaponGlowMat);
   eyeL.position.set(-0.065, 0.18, 0.144);
-  const eyeR = new THREE.Mesh(eyeGeo, weaponGlowMat);
+  const eyeR = new THREE.Mesh(sharedGeos.eyeGeo, weaponGlowMat);
   eyeR.position.set(0.065, 0.18, 0.144);
   head.add(eyeL, eyeR);
 
@@ -440,7 +548,7 @@ export function createHeroRig(
     const pauldronSlot = new THREE.Group();
     shoulder.add(pauldronSlot);
 
-    const upperArm = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.088, 0.075, 0.32, 8)), darkUnderMat);
+    const upperArm = new THREE.Mesh(sharedGeos.upperArmGeo, darkUnderMat);
     upperArm.position.y = -0.16;
     shoulder.add(upperArm);
 
@@ -449,7 +557,7 @@ export function createHeroRig(
     forearm.position.y = -0.32;
     shoulder.add(forearm);
 
-    const vambrace = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.085, 0.068, 0.3, 8)), primaryMat);
+    const vambrace = new THREE.Mesh(sharedGeos.vambraceGeo, primaryMat);
     vambrace.position.y = -0.14;
     forearm.add(vambrace);
 
@@ -458,7 +566,7 @@ export function createHeroRig(
     hand.position.y = -0.3;
     forearm.add(hand);
 
-    const glove = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.12, 0.12, 0.12)), accentMat);
+    const glove = new THREE.Mesh(sharedGeos.gloveGeo, accentMat);
     hand.add(glove);
 
     return { shoulder, forearm, hand, pauldronSlot };
@@ -487,20 +595,17 @@ export function createHeroRig(
   weaponBaseMarker.position.set(0, 0.32, 0);
   weaponSocket.add(weaponBaseMarker);
 
-  const thrusterGeo = trackGeo(new THREE.ConeGeometry(0.12, 0.65, 8));
-  thrusterGeo.translate(0, -0.32, 0);
-
   const makeLeg = (side: -1 | 1) => {
     const thigh = new THREE.Group();
     thigh.name = side === -1 ? 'Bone_LeftThigh' : 'Bone_RightThigh';
     thigh.position.set(side * 0.14, -0.08, 0);
     hips.add(thigh);
 
-    const thighMesh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.115, 0.092, 0.42, 8)), darkUnderMat);
+    const thighMesh = new THREE.Mesh(sharedGeos.thighGeo, darkUnderMat);
     thighMesh.position.y = -0.21;
     thigh.add(thighMesh);
 
-    const cuisse = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.2, 0.27, 0.22)), primaryMat);
+    const cuisse = new THREE.Mesh(sharedGeos.cuisseGeo, primaryMat);
     cuisse.position.set(0, -0.18, 0.01);
     thigh.add(cuisse);
 
@@ -509,7 +614,7 @@ export function createHeroRig(
     shin.position.y = -0.42;
     thigh.add(shin);
 
-    const greave = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.098, 0.078, 0.4, 8)), primaryMat);
+    const greave = new THREE.Mesh(sharedGeos.greaveGeo, primaryMat);
     greave.position.y = -0.2;
     shin.add(greave);
 
@@ -517,12 +622,12 @@ export function createHeroRig(
     bootSlot.position.y = -0.42;
     shin.add(bootSlot);
 
-    const thruster = new THREE.Mesh(thrusterGeo, wingEnergyMat);
+    const thruster = new THREE.Mesh(sharedGeos.thrusterGeo, wingEnergyMat);
     thruster.position.set(0, -0.48, -0.05);
     thruster.visible = false;
     shin.add(thruster);
 
-    const footRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.24, 0.018, 6, 16)), wingEnergyMat);
+    const footRing = new THREE.Mesh(sharedGeos.footRingGeo, wingEnergyMat);
     footRing.rotation.x = Math.PI / 2;
     footRing.position.set(0, -0.45, 0.02);
     footRing.visible = false;
@@ -540,7 +645,10 @@ export function createHeroRig(
       slot.remove(child);
       child.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
-          (obj as THREE.Mesh).geometry.dispose();
+          const g = (obj as THREE.Mesh).geometry;
+          if (g && !g.userData?.shared) {
+            g.dispose();
+          }
         }
       });
     }
@@ -594,6 +702,16 @@ export function createHeroRig(
       evoRing.scale.setScalar(rScale);
     }
     capePivot.visible = appearance.capeEnabled;
+
+    const freezeLeafMeshes = (parent: THREE.Object3D) => {
+      for (let i = 0; i < parent.children.length; i++) {
+        const c = parent.children[i];
+        if ((c as THREE.Mesh).isMesh) {
+          c.updateMatrix();
+          c.matrixAutoUpdate = false;
+        }
+      }
+    };
 
     // 1. Helm / Crown / Flowing Hair
     clearSlot(helmSlot);
@@ -663,6 +781,8 @@ export function createHeroRig(
         helmSlot.add(ear);
       }
     }
+    mergeStaticMeshesByMaterial(helmSlot);
+    freezeLeafMeshes(helmSlot);
 
     // 2. Sculpted Cuirass + Tiered Winged Pauldrons + Outfit Style Trim
     clearSlot(armorSlot);
@@ -704,6 +824,8 @@ export function createHeroRig(
         armorSlot.add(dSpike);
       }
     }
+    mergeStaticMeshesByMaterial(armorSlot, undefined, (mat) => castRealShadow && mat === primaryMat);
+    freezeLeafMeshes(armorSlot);
 
     const crestLv = evoDef.visual.shoulderCrestLevel;
     for (const [side, pSlot] of [
@@ -726,6 +848,8 @@ export function createHeroRig(
       trim.position.set(side * 0.03, -0.06, 0);
       trim.rotation.z = side * -0.24;
       pSlot.add(pauldron, fin, trim);
+      mergeStaticMeshesByMaterial(pSlot);
+      freezeLeafMeshes(pSlot);
     }
 
     // Race Tail
@@ -753,6 +877,8 @@ export function createHeroRig(
         appearance.boots === 'arcane' ? accentMat : darkUnderMat,
       );
       boot.position.set(0, -0.04, 0.045);
+      boot.updateMatrix();
+      boot.matrixAutoUpdate = false;
       leg.bootSlot.add(boot);
     }
 
@@ -806,23 +932,6 @@ export function createHeroRig(
       const isCyber = outS === 'cong_nghe_tuong_lai';
       const isDark = outS === 'ma_gioi' || outS === 'di_gioi';
 
-      // Create sculpted tapered feather / blade wing geometry once per applyAppearance
-      const makeFeatherGeo = (len: number, wid: number) => {
-        const shape = new THREE.Shape();
-        shape.moveTo(0, 0);
-        shape.quadraticCurveTo(len * 0.48, wid * 0.85, len, wid * 0.18);
-        shape.quadraticCurveTo(len * 0.52, -wid * 0.38, 0, -wid * 0.12);
-        shape.closePath();
-        return new THREE.ExtrudeGeometry(shape, {
-          depth: 0.018,
-          bevelEnabled: true,
-          bevelSegments: 1,
-          steps: 1,
-          bevelSize: 0.008,
-          bevelThickness: 0.008,
-        });
-      };
-
       const makeWing = (side: -1 | 1) => {
         const wg = new THREE.Group();
         wg.position.set(side * 0.13, 0.12, -0.1);
@@ -832,9 +941,9 @@ export function createHeroRig(
         wg.add(shoulderJoint);
 
         // Sculpted main wing spar (tapered cylinder + glowing socket orb)
-        const sparLen = isCyber ? 1.15 : 1.05;
+        const sparLen = isCyber ? 1.05 : 0.96;
         const spar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.018, 0.042, sparLen, 6),
+          new THREE.CylinderGeometry(0.018, 0.04, sparLen, 6),
           accentMat,
         );
         spar.rotation.z = side * -1.08;
@@ -848,18 +957,15 @@ export function createHeroRig(
         const featherCounts = isCyber ? 4 : isDragon ? 5 : 6;
         const fMat = isDark || isDragon ? primaryMat : wingEnergyMat;
         for (let p = 0; p < pairs; p++) {
-          const tierScale = 1 + p * 0.14;
+          const tierScale = 1 + p * 0.1;
           for (let k = 0; k < featherCounts; k++) {
             const t = k / Math.max(1, featherCounts - 1);
-            const len = (1.38 - t * 0.62) * tierScale;
-            const wid = isCyber ? 0.16 : isDragon ? 0.24 : 0.2;
-            const fGeo = makeFeatherGeo(len, wid);
+            const len = (1.12 - t * 0.46) * tierScale;
+            const wid = isCyber ? 0.13 : isDragon ? 0.18 : 0.15;
+            const fGeo = getSharedFeatherGeo(side, len, wid);
             const mesh = new THREE.Mesh(fGeo, k % 2 === 0 ? fMat : weaponGlowMat);
-            if (side === -1) {
-              mesh.scale.x = -1;
-            }
             const xOff = side * (0.14 + t * 0.16);
-            const yOff = (0.48 - t * 0.68) + p * 0.18;
+            const yOff = (0.46 - t * 0.64) + p * 0.16;
             const zOff = -0.03 - p * 0.07 - k * 0.015;
             mesh.position.set(xOff, yOff, zOff);
             mesh.rotation.z = side * (0.36 - t * 0.85);
@@ -875,6 +981,9 @@ export function createHeroRig(
             shoulderJoint.add(claw);
           }
         }
+        // Collapse 10–22 wing feathers + claws + spar down to 2-3 draw calls per wing!
+        mergeStaticMeshesByMaterial(shoulderJoint);
+        freezeLeafMeshes(shoulderJoint);
         return wg;
       };
       animWingL = makeWing(-1);
@@ -893,6 +1002,7 @@ export function createHeroRig(
         const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.04), accentMat);
         hilt.position.y = -0.36;
         sw.add(blade, hilt);
+        freezeLeafMeshes(sw);
         backSlot.add(sw);
         animSwords.push(sw);
       }
@@ -915,6 +1025,8 @@ export function createHeroRig(
         node.position.set(Math.cos(a) * 0.68, Math.sin(a) * 0.68, 0);
         haloGrp.add(node);
       }
+      mergeStaticMeshesByMaterial(haloGrp);
+      freezeLeafMeshes(haloGrp);
       backSlot.add(haloGrp);
       animHalo = haloGrp;
     }
@@ -1161,6 +1273,19 @@ export function createHeroRig(
       const cycle = elapsed * freq;
       const s = Math.sin(cycle);
       const c = Math.cos(cycle);
+      if (moveSpeedNorm > 0.08) {
+        if (gaitActiveLastFrame) {
+          if (prevGaitSin <= 0 && s > 0) {
+            pendingFootstepSide = 'left';
+          } else if (prevGaitSin >= 0 && s < 0) {
+            pendingFootstepSide = 'right';
+          }
+        }
+        prevGaitSin = s;
+        gaitActiveLastFrame = true;
+      } else {
+        gaitActiveLastFrame = false;
+      }
 
       hipY = (isSuper ? 0.96 : 1.01) + Math.abs(c) * (isSuper ? 0.11 : state === 'run' ? 0.08 : 0.04);
       spineX = isSuper ? 0.52 * Math.max(0.6, moveSpeedNorm) : state === 'run' ? 0.28 * moveSpeedNorm : 0.08;
@@ -1188,6 +1313,7 @@ export function createHeroRig(
       }
       capeX = (isSuper ? 1.32 : state === 'run' ? 0.76 : 0.34) + Math.sin(elapsed * 14) * 0.14;
     } else if (state === 'jump' || state === 'takeoff') {
+      gaitActiveLastFrame = false;
       const isTakeoff = state === 'takeoff';
       hipY = isTakeoff ? 1.14 : 1.05;
       rootRotX = isTakeoff ? 0.14 : 0.12;
@@ -1577,103 +1703,127 @@ export function createHeroRig(
       capeX = Math.max(capeX, 0.82);
 
       if (cs === 'running_slash') {
+        const variant = combatLayer.comboStep % 3;
         const dir = evenStep ? 1 : -1;
-        spineY = THREE.MathUtils.lerp(-1.15 * dir, 1.35 * dir, p);
-        spineX = Math.max(spineX, 0.3);
-        rArmX = THREE.MathUtils.lerp(-1.75, -0.15, p);
-        rArmY = THREE.MathUtils.lerp(1.25 * dir, -1.45 * dir, p);
-        rArmZ = -0.82;
-        rForeX = -0.18;
-        wSocketX = Math.PI * 0.72;
-        wSocketZ = dir * 0.55;
-        lArmX = -0.42;
-        lArmZ = 0.58;
+        if (variant === 0) {
+          // High-to-low diagonal slash
+          spineY = THREE.MathUtils.lerp(-1.28 * dir, 1.48 * dir, p);
+          spineX = Math.max(spineX, 0.34);
+          rArmX = THREE.MathUtils.lerp(-2.25, 0.12, p);
+          rArmY = THREE.MathUtils.lerp(1.42 * dir, -1.58 * dir, p);
+          rArmZ = -0.92;
+          rForeX = -0.14;
+          wSocketX = Math.PI * 0.78;
+          wSocketZ = dir * 0.78;
+        } else if (variant === 1) {
+          // Rising low-to-high uppercut slash
+          spineY = THREE.MathUtils.lerp(1.15 * dir, -1.45 * dir, p);
+          spineX = THREE.MathUtils.lerp(0.32, -0.24, p);
+          rArmX = THREE.MathUtils.lerp(0.45, -2.35, p);
+          rArmY = THREE.MathUtils.lerp(-1.2 * dir, 1.1 * dir, p);
+          rArmZ = -0.68;
+          rForeX = -0.12;
+          wSocketX = Math.PI * 0.68;
+          wSocketZ = -dir * 0.85;
+        } else {
+          // Crisp flat horizontal reverse cleave
+          spineY = THREE.MathUtils.lerp(-1.45 * dir, 1.55 * dir, p);
+          spineX = Math.max(spineX, 0.28);
+          rArmX = -1.38;
+          rArmY = THREE.MathUtils.lerp(1.55 * dir, -1.65 * dir, p);
+          rArmZ = -1.08;
+          rForeX = -0.1;
+          wSocketX = Math.PI * 0.82;
+          wSocketZ = dir * 1.15;
+        }
+        lArmX = -0.52;
+        lArmZ = 0.68;
       } else if (cs === 'sweep_right') {
-        const snap = p < 0.28 ? p / 0.28 : 1;
-        rootRotY = THREE.MathUtils.lerp(-0.42, 0.58, p);
-        spineY = THREE.MathUtils.lerp(-1.35, 1.55, p);
-        spineX = Math.max(spineX, 0.32 * snap);
-        rArmX = -1.42;
-        rArmY = THREE.MathUtils.lerp(1.38, -1.55, p);
-        rArmZ = -1.05;
-        rForeX = -0.12;
-        lArmX = -0.65;
-        lArmZ = 0.65;
-        wSocketX = Math.PI * 0.78;
-        wSocketZ = 0.92;
+        const snap = p < 0.25 ? p / 0.25 : 1;
+        rootRotY = THREE.MathUtils.lerp(-0.56, 0.72, p);
+        spineY = THREE.MathUtils.lerp(-1.48, 1.68, p);
+        spineX = Math.max(spineX, 0.36 * snap);
+        rArmX = THREE.MathUtils.lerp(-1.68, -1.24, p);
+        rArmY = THREE.MathUtils.lerp(1.55, -1.72, p);
+        rArmZ = -1.16;
+        rForeX = -0.08;
+        lArmX = -0.72;
+        lArmZ = 0.72;
+        wSocketX = Math.PI * 0.82;
+        wSocketZ = 1.12;
       } else if (cs === 'sweep_left') {
-        const snap = p < 0.28 ? p / 0.28 : 1;
-        rootRotY = THREE.MathUtils.lerp(0.45, -0.58, p);
-        spineY = THREE.MathUtils.lerp(1.35, -1.55, p);
-        spineX = Math.max(spineX, 0.32 * snap);
-        rArmX = -1.35;
-        rArmY = THREE.MathUtils.lerp(-1.45, 1.48, p);
-        rArmZ = -0.92;
-        rForeX = -0.14;
-        lArmX = -0.55;
-        lArmZ = 0.62;
-        wSocketX = Math.PI * 0.78;
-        wSocketZ = -0.92;
+        const snap = p < 0.25 ? p / 0.25 : 1;
+        rootRotY = THREE.MathUtils.lerp(0.58, -0.72, p);
+        spineY = THREE.MathUtils.lerp(1.48, -1.68, p);
+        spineX = Math.max(spineX, 0.36 * snap);
+        rArmX = THREE.MathUtils.lerp(-1.12, -1.65, p);
+        rArmY = THREE.MathUtils.lerp(-1.62, 1.68, p);
+        rArmZ = -1.05;
+        rForeX = -0.1;
+        lArmX = -0.62;
+        lArmZ = 0.68;
+        wSocketX = Math.PI * 0.82;
+        wSocketZ = -1.12;
       } else if (cs === 'dual_side_sweep') {
         if (p < 0.5) {
           const hp = p * 2;
-          rootRotY = THREE.MathUtils.lerp(-0.45, 0.65, hp);
-          spineY = THREE.MathUtils.lerp(-1.4, 1.6, hp);
-          spineX = 0.34;
-          rArmX = -1.42;
-          rArmY = THREE.MathUtils.lerp(1.4, -1.55, hp);
-          rArmZ = -1.08;
-          lArmX = -0.8;
-          lArmZ = 0.75;
-          wSocketX = Math.PI * 0.8;
-          wSocketZ = 0.95;
+          rootRotY = THREE.MathUtils.lerp(-0.52, 0.74, hp);
+          spineY = THREE.MathUtils.lerp(-1.52, 1.72, hp);
+          spineX = 0.38;
+          rArmX = -1.46;
+          rArmY = THREE.MathUtils.lerp(1.55, -1.68, hp);
+          rArmZ = -1.16;
+          lArmX = -0.85;
+          lArmZ = 0.78;
+          wSocketX = Math.PI * 0.84;
+          wSocketZ = 1.08;
         } else {
           const hp = (p - 0.5) * 2;
-          rootRotY = THREE.MathUtils.lerp(0.65, -0.65, hp);
-          spineY = THREE.MathUtils.lerp(1.6, -1.6, hp);
-          spineX = 0.34;
+          rootRotY = THREE.MathUtils.lerp(0.74, -0.74, hp);
+          spineY = THREE.MathUtils.lerp(1.72, -1.72, hp);
+          spineX = 0.38;
           rArmX = -1.38;
-          rArmY = THREE.MathUtils.lerp(-1.5, 1.55, hp);
-          rArmZ = -0.96;
-          lArmX = -0.8;
-          lArmZ = 0.75;
-          wSocketX = Math.PI * 0.8;
-          wSocketZ = -0.95;
+          rArmY = THREE.MathUtils.lerp(-1.62, 1.68, hp);
+          rArmZ = -1.06;
+          lArmX = -0.85;
+          lArmZ = 0.78;
+          wSocketX = Math.PI * 0.84;
+          wSocketZ = -1.08;
         }
       } else if (cs === 'overhead_flurry_5') {
-        // 5 rapid downward overhead chops inside 1 second
+        // 5 rapid multi-angle overhead & diagonal chops inside 1 second
         const cyclePos = p * 5;
         const chopIdx = Math.min(4, Math.floor(cyclePos));
         const subP = Math.min(1, cyclePos - chopIdx);
-        // Fast raise (0..0.32), explosive downward slam (0.32..1.0)
         const chopCurve = subP < 0.32 ? subP / 0.32 : 1 - (subP - 0.32) / 0.68;
         const slamProgress = subP < 0.32 ? 0 : (subP - 0.32) / 0.68;
         const sideAlt = chopIdx % 2 === 0 ? 1 : -1;
-        rootRotY = sideAlt * 0.24;
-        spineY = sideAlt * THREE.MathUtils.lerp(-0.35, 0.38, slamProgress);
-        spineX = THREE.MathUtils.lerp(-0.32, 0.58, slamProgress);
-        rArmX = THREE.MathUtils.lerp(-2.78, 0.55, slamProgress);
-        rArmY = sideAlt * 0.25;
-        rArmZ = -0.26 - chopCurve * 0.14;
-        rForeX = -0.08;
-        lArmX = THREE.MathUtils.lerp(-2.35, 0.25, slamProgress);
-        lArmZ = 0.32;
-        wSocketX = Math.PI * 0.84;
-        wSocketZ = sideAlt * 0.18;
+        rootRotY = sideAlt * (0.28 + (chopIdx % 3) * 0.14);
+        spineY = sideAlt * THREE.MathUtils.lerp(-0.52, 0.58, slamProgress);
+        spineX = THREE.MathUtils.lerp(-0.38, 0.66, slamProgress);
+        rArmX = THREE.MathUtils.lerp(-2.85, 0.62, slamProgress);
+        rArmY = sideAlt * 0.42;
+        rArmZ = -0.34 - chopCurve * 0.22;
+        rForeX = -0.06;
+        lArmX = THREE.MathUtils.lerp(-2.4, 0.28, slamProgress);
+        lArmZ = 0.34;
+        wSocketX = Math.PI * 0.88;
+        wSocketZ = sideAlt * (0.24 + (chopIdx % 3) * 0.18);
       } else if (cs === 'heavy_slash') {
         const windup = Math.min(1, p * 2.2);
         const snap = p < 0.32 ? p / 0.32 : 1;
-        spineY = THREE.MathUtils.lerp(-1.2, 1.2, p);
-        spineX = THREE.MathUtils.lerp(-0.22, 0.45, snap);
-        rArmX = THREE.MathUtils.lerp(-2.15, 0.25, p);
-        rArmY = THREE.MathUtils.lerp(0.9, -1.25, p);
-        rArmZ = -0.45;
-        rForeX = -0.15;
-        lArmX = THREE.MathUtils.lerp(-1.5, -0.45, windup);
-        lArmZ = 0.32;
-        lArmY = -0.5;
-        wSocketX = Math.PI * 0.72;
-        wSocketZ = -0.22;
+        const dir = evenStep ? 1 : -1;
+        spineY = THREE.MathUtils.lerp(-1.38 * dir, 1.42 * dir, p);
+        spineX = THREE.MathUtils.lerp(-0.3, 0.52, snap);
+        rArmX = THREE.MathUtils.lerp(-2.42, 0.38, p);
+        rArmY = THREE.MathUtils.lerp(1.12 * dir, -1.45 * dir, p);
+        rArmZ = -0.58;
+        rForeX = -0.1;
+        lArmX = THREE.MathUtils.lerp(-1.68, -0.38, windup);
+        lArmZ = 0.34;
+        lArmY = -0.58 * dir;
+        wSocketX = Math.PI * 0.78;
+        wSocketZ = -0.36 * dir;
       } else if (cs === 'spinning_slash' || cs === 'axe_spin' || cs === 'spear_spin') {
         const turns = cs === 'axe_spin' ? 2 : 1;
         const easeP = p * p * (3 - 2 * p);
@@ -2018,6 +2168,21 @@ export function createHeroRig(
     weaponSocket,
     getWeaponTipWorld: (out) => weaponTipMarker.getWorldPosition(out),
     getWeaponBaseWorld: (out) => weaponBaseMarker.getWorldPosition(out),
+    getLeftFootWorld: (out) => {
+      if (!root.visible) return out;
+      root.updateMatrixWorld(true);
+      return leftLeg.bootSlot.getWorldPosition(out);
+    },
+    getRightFootWorld: (out) => {
+      if (!root.visible) return out;
+      root.updateMatrixWorld(true);
+      return rightLeg.bootSlot.getWorldPosition(out);
+    },
+    consumeFootstepSide: () => {
+      const side = pendingFootstepSide;
+      pendingFootstepSide = null;
+      return side;
+    },
     applyAppearance,
     setEvolutionTier,
     setShieldVisible,

@@ -15,6 +15,7 @@ import {
   SkillShaderType,
 } from './SkillCore';
 import { AudioKind } from './types_bridge';
+import eteruManifest from './eteruSkillManifest.json';
 
 interface RawSkillSpec {
   slot: number;
@@ -38,6 +39,15 @@ interface RawSkillSpec {
   multiHit?: boolean;
   cameraHint?: CameraAnglePreset | 'none';
   description: string;
+  eteruAttackId?: string;
+  eteruKind?: 'attack' | 'block' | 'part' | 'reaction' | 'mini' | 'preset';
+  eteruRefId?: string;
+  eteruBlockId?: string;
+  eteruPartKey?: string;
+  eteruReactionKey?: string;
+  eteruPresetId?: number;
+  eteruMiniId?: string;
+  customSkillId?: string;
 }
 
 const CAT9_TO_LEGACY: Record<SkillCategory9, LegacySkillCategory> = {
@@ -113,13 +123,18 @@ function makeSkillDef(spec: RawSkillSpec): SkillDefinition {
   const hueShift = ((spec.slot * 37) % 100) / 100;
   const shaderType = spec.shader || pal.shader;
 
+  const resolvedKind = spec.eteruKind ?? (spec.eteruAttackId ? 'attack' : undefined);
   return {
-    skillId: `SK-${meta.code}-${String(spec.slot).padStart(3, '0')}`,
+    skillId:
+      spec.customSkillId ??
+      (spec.eteruAttackId
+        ? `SK-ETR-${spec.slot}`
+        : `SK-${meta.code}-${String(spec.slot).padStart(3, '0')}`),
     slot: spec.slot,
     name: spec.name,
     category9: spec.cat9,
     legacyCategory: legacyCat,
-    group: spec.slot <= 30 ? 'core' : CAT9_TO_GROUP[spec.cat9],
+    group: resolvedKind ? 'eteru39' : (spec.slot <= 30 ? 'core' : CAT9_TO_GROUP[spec.cat9]),
     rarity: spec.rarity,
     element: spec.element,
     description: spec.description,
@@ -186,6 +201,14 @@ function makeSkillDef(spec: RawSkillSpec): SkillDefinition {
       minQualityForFullLayers: isUlt ? 'high' : 'medium',
     },
     status: 'VERIFIED',
+    eteruAttackId: spec.eteruAttackId,
+    eteruKind: spec.eteruKind ?? (spec.eteruAttackId ? 'attack' : undefined),
+    eteruRefId: spec.eteruRefId ?? spec.eteruAttackId,
+    eteruBlockId: spec.eteruBlockId,
+    eteruPartKey: spec.eteruPartKey,
+    eteruReactionKey: spec.eteruReactionKey,
+    eteruPresetId: spec.eteruPresetId,
+    eteruMiniId: spec.eteruMiniId,
   };
 }
 
@@ -577,15 +600,472 @@ function buildRanged800Expansion(): RawSkillSpec[] {
   return out;
 }
 
+/**
+ * All 39 choreographed combat attacks from SunneV/Eteru-ThreeJS-VFX (Apache 2.0),
+ * registered as real playable skills (slots 1021..1059) for ALL 5,000 heroes.
+ */
+const RAW_ETERU_39_SPECS: RawSkillSpec[] = [
+  // Special (2)
+  { slot: 1021, eteruAttackId: 'special-angelic', name: 'Thiên Sứ Giáng Thế (Angelic Strike)', cat9: 'ultimate', element: 'holy', rarity: 'mythic', pattern: 'orbital_arcs', animType: 'flyDive', vfxType: 'holy', effect: 'airborne', dmg: 4.45, cd: 8.5, mp: 42, range: 16.0, radius: 9.2, castTime: 0.24, knock: 11.2, cameraHint: 'ultimate', description: 'Đòn Eteru #1: Bung đôi cánh thánh quang, lao từ trên trời xuống tạo sóng xung kích hoàng kim.' },
+  { slot: 1022, eteruAttackId: 'special-phoenix', name: 'Triệu Hồi Phượng Hoàng (Summon Phoenix)', cat9: 'summoning', element: 'fire', rarity: 'mythic', pattern: 'phoenix_rebirth', animType: 'cast', vfxType: 'fire', effect: 'stun', dmg: 4.55, cd: 9.2, mp: 46, range: 17.5, radius: 9.6, castTime: 0.26, knock: 11.6, multiHit: true, cameraHint: 'ultimate', description: 'Đòn Eteru #2: Lông vũ thắp sáng ma trận, Phượng Hoàng lửa tung cánh bổ nhào vào 3 mục tiêu.' },
+
+  // Blade · Slash (4)
+  { slot: 1023, eteruAttackId: 'slash-chain', name: 'Tam Liên Huyết Trảm (Three Red Cuts)', cat9: 'single_target', element: 'void', rarity: 'legendary', pattern: 'crescent_slash', animType: 'flurry', vfxType: 'void', effect: 'airborne', dmg: 3.1, cd: 4.2, mp: 20, range: 10.5, radius: 5.2, castTime: 0.14, knock: 8.8, multiHit: true, description: 'Đòn Eteru #3: Hai nhát chém phá khiên và nhát thứ ba hất tung kẻ địch lên không.' },
+  { slot: 1024, eteruAttackId: 'slash-rise', name: 'Băng Triều Nghịch Trảm (Rising Tide)', cat9: 'single_target', element: 'ice', rarity: 'epic', pattern: 'crescent_slash', animType: 'flyDive', vfxType: 'ice', effect: 'airborne', dmg: 2.55, cd: 3.2, mp: 16, range: 9.5, radius: 4.6, castTime: 0.12, knock: 8.2, description: 'Đòn Eteru #4: Áp sát chớp nhoáng rồi tung nhát chém băng hướng lên hất văng đối thủ.' },
+  { slot: 1025, eteruAttackId: 'slash-plunge', name: 'Nhật Lạc Bổ Sơn (Falling Sun)', cat9: 'aoe', element: 'holy', rarity: 'legendary', pattern: 'shockwave_nova', animType: 'flyDive', vfxType: 'holy', effect: 'armorBreak', dmg: 3.35, cd: 5.0, mp: 24, range: 12.0, radius: 6.4, castTime: 0.18, knock: 9.4, description: 'Đòn Eteru #5: Dịch chuyển lên cao và bổ kiếm hoàng kim nghiền nát kết giới.' },
+  { slot: 1026, eteruAttackId: 'slash-drive', name: 'Châm Phong Đột Kích (Needle Point)', cat9: 'teleportation', element: 'wind', rarity: 'epic', pattern: 'pierce_thrust', animType: 'slide', vfxType: 'slash', effect: 'stun', dmg: 2.4, cd: 3.0, mp: 15, range: 12.5, radius: 4.2, castTime: 0.1, knock: 5.5, multiHit: true, description: 'Đòn Eteru #6: Cú đâm chớp mắt xuyên gió gây choáng liên hoàn.' },
+
+  // Blade · Wave (4)
+  { slot: 1027, eteruAttackId: 'wave-direct', name: 'Xích Địa Kiếm Ba (Red Horizon)', cat9: 'aoe', element: 'fire', rarity: 'legendary', pattern: 'crescent_slash', animType: 'slash', vfxType: 'fire', effect: 'armorBreak', dmg: 3.05, cd: 4.4, mp: 22, range: 15.5, radius: 5.6, castTime: 0.14, knock: 8.6, projSpeed: 28, description: 'Đòn Eteru #7: Lưỡi kiếm khí hỏa diễm rời mũi kiếm đẩy lùi toàn bộ phòng tuyến.' },
+  { slot: 1028, eteruAttackId: 'wave-sway', name: 'Giao Phong Song Ba (Crosswind)', cat9: 'aoe', element: 'wind', rarity: 'epic', pattern: 'crescent_slash', animType: 'ranged', vfxType: 'slash', effect: 'slow', dmg: 2.75, cd: 3.8, mp: 18, range: 15.0, radius: 5.2, castTime: 0.14, knock: 6.2, projSpeed: 29, multiHit: true, description: 'Đòn Eteru #8: Hai làn sóng kiếm khí chéo nhau càn quét kẻ địch phía trước.' },
+  { slot: 1029, eteruAttackId: 'wave-spiral', name: 'Nguyệt Luân Xoáy (Moon Spiral)', cat9: 'aoe', element: 'cosmic', rarity: 'legendary', pattern: 'orbital_arcs', animType: 'ranged', vfxType: 'galaxy', effect: 'armorBreak', dmg: 3.15, cd: 4.8, mp: 22, range: 16.0, radius: 5.8, castTime: 0.15, knock: 7.4, projSpeed: 26, description: 'Đòn Eteru #9: Kiếm ba ánh trăng tím xoắn ốc xé rách ma pháp kết giới.' },
+  { slot: 1030, eteruAttackId: 'wave-furrows', name: 'Băng Lưỡi Phá Đất (Crescent Furrows)', cat9: 'aoe', element: 'ice', rarity: 'legendary', pattern: 'crescent_slash', animType: 'ranged', vfxType: 'ice', effect: 'slow', dmg: 3.25, cd: 5.2, mp: 24, range: 16.5, radius: 6.8, castTime: 0.16, knock: 6.8, projSpeed: 27, multiHit: true, description: 'Đòn Eteru #10: Quạt kiếm khí băng cày nát mặt đất thành 3 rãnh sáng rực.' },
+
+  // Magic · Beam (5)
+  { slot: 1031, eteruAttackId: 'beam-channel', name: 'Ngọ Quang Đối Quyết (Noon Duel)', cat9: 'aoe', element: 'holy', rarity: 'epic', pattern: 'plasma_beam', animType: 'ranged', vfxType: 'beam', effect: 'armorBreak', dmg: 2.95, cd: 4.6, mp: 22, range: 18.0, radius: 4.8, castTime: 0.16, knock: 6.4, description: 'Đòn Eteru #11: Tia sáng thánh thuần liên tục xuyên thẳng từ pháp trượng.' },
+  { slot: 1032, eteruAttackId: 'beam-pulse', name: 'Hàn Mạch Xung Quang (Frost Pulse)', cat9: 'cc_support', element: 'ice', rarity: 'epic', pattern: 'plasma_beam', animType: 'ranged', vfxType: 'ice', effect: 'slow', dmg: 2.45, cd: 3.4, mp: 18, range: 17.5, radius: 4.6, castTime: 0.12, knock: 5.0, multiHit: true, description: 'Đòn Eteru #12: Chùm tia băng xung nhịp liên tục đóng băng bước tiến đối thủ.' },
+  { slot: 1033, eteruAttackId: 'beam-vortex', name: 'Phá Nhật Tuyền Quang (Sunbreak)', cat9: 'aoe', element: 'fire', rarity: 'legendary', pattern: 'black_hole_devour', animType: 'cast', vfxType: 'fire', effect: 'armorBreak', dmg: 3.4, cd: 5.6, mp: 26, range: 17.0, radius: 6.4, castTime: 0.18, knock: 7.8, multiHit: true, description: 'Đòn Eteru #13: Hai xoáy năng lượng mặt trời phá vỡ khiên rồi hủy diệt mục tiêu.' },
+  { slot: 1034, eteruAttackId: 'beam-pillar', name: 'Thiên Trụ Rạng Đông (Pillar of Dawn)', cat9: 'aoe', element: 'holy', rarity: 'legendary', pattern: 'shockwave_nova', animType: 'pillar', vfxType: 'holy', effect: 'stun', dmg: 3.5, cd: 5.8, mp: 28, range: 16.5, radius: 6.8, castTime: 0.18, knock: 8.4, description: 'Đòn Eteru #14: Cổng thái dương mở trên đỉnh đầu giáng cột quang minh xuống kẻ địch.' },
+  { slot: 1035, eteruAttackId: 'beam-sweep', name: 'Hồng Liên Hoành Tảo (Scarlet Sweep)', cat9: 'ultimate', element: 'void', rarity: 'mythic', pattern: 'plasma_beam', animType: 'cast', vfxType: 'beam', effect: 'armorBreak', dmg: 3.95, cd: 7.6, mp: 36, range: 19.5, radius: 8.2, castTime: 0.22, knock: 9.6, multiHit: true, cameraHint: 'skill', description: 'Đòn Eteru #15: Một chùm tia đỏ thẫm quét ngang 4 kẻ địch xuyên qua mọi khiên chắn.' },
+
+  // Magic · Lightning (6)
+  { slot: 1036, eteruAttackId: 'lightning-arc', name: 'Đoản Mạch Lôi Hồ (Short Circuit)', cat9: 'single_target', element: 'ice', rarity: 'rare', pattern: 'lightning_spear', animType: 'ranged', vfxType: 'lightning', effect: 'stun', dmg: 2.35, cd: 2.8, mp: 14, range: 15.0, radius: 4.0, castTime: 0.1, knock: 4.8, description: 'Đòn Eteru #16: Tia hồ quang chớp nhoáng đánh bật đối thủ trước mặt.' },
+  { slot: 1037, eteruAttackId: 'lightning-chain', name: 'Liên Hoàn Lôi Đình (Storm Relay)', cat9: 'aoe', element: 'lightning', rarity: 'legendary', pattern: 'lightning_spear', animType: 'cast', vfxType: 'lightning', effect: 'stun', dmg: 3.25, cd: 4.9, mp: 24, range: 17.5, radius: 6.6, castTime: 0.14, knock: 6.2, multiHit: true, description: 'Đòn Eteru #17: Tia sét nhảy chuyền liên tục qua 4 mục tiêu gần nhau.' },
+  { slot: 1038, eteruAttackId: 'lightning-cloud', name: 'Lôi Vân Giáng Kiếp (Thunderhead)', cat9: 'aoe', element: 'lightning', rarity: 'legendary', pattern: 'lightning_spear', animType: 'cast', vfxType: 'lightning', effect: 'stun', dmg: 3.35, cd: 5.4, mp: 26, range: 16.5, radius: 6.8, castTime: 0.16, knock: 7.0, description: 'Đòn Eteru #18: Đám mây bão tụ lại trên đầu mục tiêu rồi giáng sét phân nhánh.' },
+  { slot: 1039, eteruAttackId: 'lightning-thunder', name: 'Lôi Đình Phán Quyết (Thunder Court)', cat9: 'ultimate', element: 'lightning', rarity: 'mythic', pattern: 'lightning_spear', animType: 'pillar', vfxType: 'lightning', effect: 'stun', dmg: 4.15, cd: 8.2, mp: 38, range: 18.0, radius: 8.8, castTime: 0.22, knock: 8.8, multiHit: true, cameraHint: 'ultimate', description: 'Đòn Eteru #19: Ba đạo thiên lôi giáng đồng loạt nhấn chìm kẻ địch dưới vòm tia lửa.' },
+  { slot: 1040, eteruAttackId: 'lightning-urchin', name: 'Lôi Gai Bạo Phá (Arc Urchin)', cat9: 'cc_support', element: 'cosmic', rarity: 'epic', pattern: 'orbital_arcs', animType: 'ranged', vfxType: 'lightning', effect: 'stun', dmg: 2.65, cd: 3.6, mp: 18, range: 15.5, radius: 5.0, castTime: 0.12, knock: 5.4, description: 'Đòn Eteru #20: Phi tiêu sét cắm xuống chân mục tiêu nở ra chùm gai điện tử.' },
+  { slot: 1041, eteruAttackId: 'lightning-tempest', name: 'Hỏa Lôi Lò Luyện (Thunder Kiln)', cat9: 'aoe', element: 'fire', rarity: 'legendary', pattern: 'fire_tornado', animType: 'vortex', vfxType: 'fire', effect: 'airborne', dmg: 3.45, cd: 5.8, mp: 28, range: 16.0, radius: 7.2, castTime: 0.16, knock: 9.2, multiHit: true, description: 'Đòn Eteru #21: Cột xoáy lửa kết hợp sấm sét cuộn bùng lên thiêu rụi kẻ địch.' },
+
+  // Magic · Meteor (3)
+  { slot: 1042, eteruAttackId: 'meteor-fall', name: 'Băng Tinh Vẫn Thạch (Frozen Star)', cat9: 'aoe', element: 'ice', rarity: 'legendary', pattern: 'meteor_drop', animType: 'cast', vfxType: 'meteor', effect: 'slow', dmg: 3.4, cd: 5.6, mp: 28, range: 17.5, radius: 7.4, castTime: 0.18, knock: 8.6, description: 'Đòn Eteru #22: Thiên thạch băng xanh lao xuống nện vỡ vòm phòng ngự.' },
+  { slot: 1043, eteruAttackId: 'meteor-comet', name: 'Huyết Sao Chổi (Crimson Comet)', cat9: 'aoe', element: 'void', rarity: 'legendary', pattern: 'meteor_drop', animType: 'flyDive', vfxType: 'meteor', effect: 'armorBreak', dmg: 3.55, cd: 5.8, mp: 28, range: 18.0, radius: 7.0, castTime: 0.16, knock: 9.8, description: 'Đòn Eteru #23: Sao chổi đỏ thẫm xé chéo bầu trời hất văng mọi đối thủ.' },
+  { slot: 1044, eteruAttackId: 'meteor-cataclysm', name: 'Thiên Khuynh Diệt Thế (Skyfall)', cat9: 'ultimate', element: 'fire', rarity: 'mythic', pattern: 'meteor_drop', animType: 'cast', vfxType: 'meteor', effect: 'airborne', dmg: 4.5, cd: 9.0, mp: 44, range: 19.0, radius: 9.8, castTime: 0.24, knock: 12.2, cameraHint: 'ultimate', description: 'Đòn Eteru #24: Siêu thiên thạch rực lửa giáng thế hất tung cả đội hình địch.' },
+
+  // Magic · Orb (6)
+  { slot: 1045, eteruAttackId: 'orb-direct', name: 'Hỏa Tiêu Cầu (Fire Dart)', cat9: 'single_target', element: 'fire', rarity: 'rare', pattern: 'energy_dome', animType: 'ranged', vfxType: 'fire', effect: 'none', dmg: 2.25, cd: 2.4, mp: 12, range: 16.0, radius: 3.6, castTime: 0.1, knock: 4.6, projSpeed: 30, description: 'Đòn Eteru #25: Hỏa cầu nhỏ bay thẳng thần tốc khiến mục tiêu khựng lại.' },
+  { slot: 1046, eteruAttackId: 'orb-lob', name: 'Tàn Hỏa Tam Liên (Last Ember)', cat9: 'aoe', element: 'fire', rarity: 'epic', pattern: 'meteor_drop', animType: 'ranged', vfxType: 'fire', effect: 'armorBreak', dmg: 3.05, cd: 4.6, mp: 22, range: 18.5, radius: 5.8, castTime: 0.14, knock: 7.2, projSpeed: 24, multiHit: true, description: 'Đòn Eteru #26: Ba quả cầu lửa bay vòng cung cao phá vỡ kết giới ma thuật.' },
+  { slot: 1047, eteruAttackId: 'orb-spiral', name: 'Nguyệt Quỹ Cầu (Lunar Orbit)', cat9: 'aoe', element: 'cosmic', rarity: 'epic', pattern: 'orbital_arcs', animType: 'ranged', vfxType: 'galaxy', effect: 'slow', dmg: 2.8, cd: 4.2, mp: 20, range: 16.5, radius: 5.0, castTime: 0.14, knock: 5.8, projSpeed: 26, description: 'Đòn Eteru #27: Quả cầu tím nguyệt lượn vòng cung né chướng ngại trúng đích.' },
+  { slot: 1048, eteruAttackId: 'orb-detonate', name: 'Bạo Viêm Chấn Ba (Blast Wave)', cat9: 'aoe', element: 'fire', rarity: 'legendary', pattern: 'shockwave_nova', animType: 'ranged', vfxType: 'fire', effect: 'armorBreak', dmg: 3.25, cd: 4.8, mp: 24, range: 16.0, radius: 6.6, castTime: 0.14, knock: 9.0, projSpeed: 27, description: 'Đòn Eteru #28: Hỏa cầu phát nổ khi va chạm, phóng vòng lửa lan tỏa trên đất.' },
+  { slot: 1049, eteruAttackId: 'orb-supernova', name: 'Siêu Tân Tinh (Supernova)', cat9: 'ultimate', element: 'fire', rarity: 'mythic', pattern: 'cosmic_explosion', animType: 'cast', vfxType: 'galaxy', effect: 'airborne', dmg: 4.6, cd: 9.4, mp: 46, range: 17.5, radius: 10.2, castTime: 0.25, knock: 12.6, cameraHint: 'ultimate', description: 'Đòn Eteru #29: Quả cầu tích tụ bùng nổ thành cột sáng siêu tân tinh hất văng lên trời.' },
+  { slot: 1050, eteruAttackId: 'orb-orchard', name: 'Băng Lâm Pha Lê (Glass Orchard)', cat9: 'aoe', element: 'ice', rarity: 'legendary', pattern: 'ice_storm', animType: 'cast', vfxType: 'ice', effect: 'slow', dmg: 3.3, cd: 5.2, mp: 24, range: 16.5, radius: 6.8, castTime: 0.16, knock: 6.4, multiHit: true, description: 'Đòn Eteru #30: Băng cầu mọc lên vương miện pha lê rồi vỡ tung thành hàng loạt mảnh băng.' },
+
+  // Magic · Volley (3)
+  { slot: 1051, eteruAttackId: 'volley-crown', name: 'Nguyệt Miện Cửu Tiễn (Moon Crown)', cat9: 'aoe', element: 'cosmic', rarity: 'legendary', pattern: 'sword_rain', animType: 'ranged', vfxType: 'galaxy', effect: 'armorBreak', dmg: 3.2, cd: 5.0, mp: 24, range: 17.0, radius: 6.2, castTime: 0.16, knock: 6.2, projSpeed: 30, multiHit: true, description: 'Đòn Eteru #31: Chín viên đạn ánh trăng tụ thành vương miện bắn dồn dập vào mục tiêu.' },
+  { slot: 1052, eteruAttackId: 'volley-fan', name: 'Vạn Tiễn Tuyệt Thủ (Last Stand)', cat9: 'aoe', element: 'ice', rarity: 'legendary', pattern: 'sword_rain', animType: 'ranged', vfxType: 'ice', effect: 'slow', dmg: 3.45, cd: 5.6, mp: 28, range: 18.0, radius: 7.4, castTime: 0.16, knock: 5.8, projSpeed: 31, multiHit: true, description: 'Đòn Eteru #32: Mưa 20 tia băng càn quét diện rộng xé toạc vòng vây đối thủ.' },
+  { slot: 1053, eteruAttackId: 'volley-rain', name: 'Hổ Phách Vũ (Amber Rain)', cat9: 'aoe', element: 'holy', rarity: 'epic', pattern: 'sword_rain', animType: 'cast', vfxType: 'holy', effect: 'stun', dmg: 3.05, cd: 4.8, mp: 22, range: 17.5, radius: 7.0, castTime: 0.15, knock: 5.6, multiHit: true, description: 'Đòn Eteru #33: 12 mảnh hổ phách hoàng kim trút xuống như mưa từ tầng không.' },
+
+  // Ranged · Bow (3)
+  { slot: 1054, eteruAttackId: 'bow-direct', name: 'Sơ Phong Tiễn (First Arrow)', cat9: 'single_target', element: 'wind', rarity: 'rare', pattern: 'pierce_thrust', animType: 'ranged', vfxType: 'slash', effect: 'none', dmg: 2.3, cd: 2.6, mp: 12, range: 19.5, radius: 3.2, castTime: 0.1, knock: 5.0, projSpeed: 34, description: 'Đòn Eteru #34: Lướt người nhanh như gió rồi bắn mũi tên xuyên tâm chuẩn xác.' },
+  { slot: 1055, eteruAttackId: 'bow-lob', name: 'Lạc Nhật Thần Tiễn (High Noon)', cat9: 'aoe', element: 'holy', rarity: 'epic', pattern: 'shockwave_nova', animType: 'ranged', vfxType: 'holy', effect: 'armorBreak', dmg: 2.95, cd: 4.4, mp: 20, range: 20.5, radius: 4.8, castTime: 0.14, knock: 6.4, projSpeed: 28, description: 'Đòn Eteru #35: Mũi tên vút cao tận mây xanh rồi bổ thẳng phá vỡ kết giới.' },
+  { slot: 1056, eteruAttackId: 'bow-spiral', name: 'Nguyệt Bộ Song Tiễn (Moonstep)', cat9: 'teleportation', element: 'cosmic', rarity: 'epic', pattern: 'orbital_arcs', animType: 'slide', vfxType: 'galaxy', effect: 'stun', dmg: 2.7, cd: 3.8, mp: 18, range: 19.0, radius: 4.2, castTime: 0.12, knock: 5.2, projSpeed: 32, multiHit: true, description: 'Đòn Eteru #36: Dịch chuyển giữa 2 phát bắn tên xoắn ốc khóa chặt con mồi.' },
+
+  // Ranged · Crossbow (3)
+  { slot: 1057, eteruAttackId: 'crossbow-direct', name: 'Hàn Thiết Nỏ (Cold Steel)', cat9: 'single_target', element: 'ice', rarity: 'rare', pattern: 'pierce_thrust', animType: 'ranged', vfxType: 'ice', effect: 'slow', dmg: 2.35, cd: 2.6, mp: 12, range: 18.5, radius: 3.2, castTime: 0.1, knock: 5.2, projSpeed: 36, description: 'Đòn Eteru #37: Phát nỏ thép lạnh cực nhanh làm chậm và đẩy lùi mục tiêu.' },
+  { slot: 1058, eteruAttackId: 'crossbow-pierce', name: 'Xích Quỹ Phá Giáp (Red Rail)', cat9: 'aoe', element: 'void', rarity: 'legendary', pattern: 'plasma_beam', animType: 'ranged', vfxType: 'beam', effect: 'armorBreak', dmg: 3.35, cd: 5.0, mp: 24, range: 21.5, radius: 4.6, castTime: 0.14, knock: 8.6, projSpeed: 38, description: 'Đòn Eteru #38: Mũi nỏ xuyên phá cực mạnh lao ngang đấu trường đánh tan khiên cường hóa.' },
+  { slot: 1059, eteruAttackId: 'crossbow-burst', name: 'Công Thành Liên Nỏ (Siege)', cat9: 'aoe', element: 'fire', rarity: 'legendary', pattern: 'sword_rain', animType: 'ranged', vfxType: 'fire', effect: 'armorBreak', dmg: 3.15, cd: 4.6, mp: 22, range: 19.5, radius: 5.0, castTime: 0.14, knock: 7.4, projSpeed: 34, multiHit: true, description: 'Đòn Eteru #39: Hai loạt 3 mũi nỏ rực lửa liên tiếp nghiền nát lớp phòng ngự.' },
+];
+
+export const ETERU_39_ATTACK_SLOTS: number[] = RAW_ETERU_39_SPECS.map((s) => s.slot);
+export const ETERU_39_SIGNATURE_SLOTS: number[] = [1021, 1022, 1044, 1049, 1039, 1035];
+
+function mapEteruElement(raw: string, hint: string): SkillElement {
+  const s = `${raw} ${hint}`.toLowerCase();
+  if (s.includes('fire') || s.includes('flame') || s.includes('pyre') || s.includes('ember') || s.includes('kiln') || s.includes('lava') || s.includes('solar') || s.includes('inferno')) return 'fire';
+  if (s.includes('ice') || s.includes('frost') || s.includes('snow') || s.includes('cryo') || s.includes('prism') || s.includes('crystal')) return 'ice';
+  if (s.includes('lightning') || s.includes('electric') || s.includes('thunder') || s.includes('volt') || s.includes('arc')) return 'lightning';
+  if (s.includes('water') || s.includes('tide') || s.includes('ocean') || s.includes('splash') || s.includes('rain') || s.includes('aqua') || s.includes('sea')) return 'water';
+  if (s.includes('wind') || s.includes('air') || s.includes('gale') || s.includes('tempest') || s.includes('storm') || s.includes('breeze') || s.includes('gust')) return 'wind';
+  if (s.includes('earth') || s.includes('rock') || s.includes('stone') || s.includes('dust') || s.includes('crater') || s.includes('sand') || s.includes('debris') || s.includes('fracture')) return 'earth';
+  if (s.includes('holy') || s.includes('angel') || s.includes('angelic') || s.includes('divine') || s.includes('celest') || s.includes('aureole') || s.includes('gold')) return 'holy';
+  if (s.includes('light') || s.includes('dawn') || s.includes('beam') || s.includes('pulse') || s.includes('flare') || s.includes('flash')) return 'light';
+  if (s.includes('nature') || s.includes('leaf') || s.includes('flora') || s.includes('grove') || s.includes('tree') || s.includes('bloom') || s.includes('butterfly') || s.includes('mycelium')) return 'nature';
+  if (s.includes('shadow') || s.includes('dark') || s.includes('umbra') || s.includes('curse') || s.includes('smoke') || s.includes('ash')) return 'shadow';
+  if (s.includes('void') || s.includes('rift') || s.includes('portal') || s.includes('horizon') || s.includes('singularity') || s.includes('black')) return 'void';
+  if (s.includes('dragon') || s.includes('mythos') || s.includes('phoenix') || s.includes('serpent')) return 'dragon';
+  if (s.includes('spirit') || s.includes('rune') || s.includes('spell') || s.includes('ritual') || s.includes('qi') || s.includes('aura') || s.includes('arcane') || s.includes('aether')) return 'qi';
+  if (s.includes('cosmic') || s.includes('space') || s.includes('star') || s.includes('nova') || s.includes('astral') || s.includes('comet') || s.includes('meteor')) return 'cosmic';
+  if (s.includes('slash') || s.includes('blade') || s.includes('duel') || s.includes('physical') || s.includes('steel') || s.includes('metal') || s.includes('iron')) return 'physical';
+  return 'cosmic';
+}
+
+function mapEteruPattern(typeOrKind: string, roleHint: string, seedIndex = 0): {
+  pattern: SkillArchetypeVfxPattern;
+  cat9: SkillCategory9;
+  vfxType: LegacySkillVfxType;
+  animType: LegacySkillAnimType;
+  effect: LegacySkillEffectType;
+  shootProj: boolean;
+} {
+  const s = `${typeOrKind} ${roleHint}`.toLowerCase();
+  if (s.includes('angel') || s.includes('phoenix') || s.includes('celestia') || s.includes('aureole') || s.includes('wing')) {
+    return { pattern: 'phoenix_rebirth', cat9: 'summoning', vfxType: 'holy', animType: 'cast', effect: 'airborne', shootProj: false };
+  }
+  if (s.includes('slash') || s.includes('crescent') || s.includes('blade') || s.includes('ribbon') || s.includes('furrow') || s.includes('duel') || s.includes('sword') || s.includes('cuts') || s.includes('cutter') || s.includes('cleave')) {
+    return { pattern: 'crescent_slash', cat9: 'single_target', vfxType: 'slash', animType: 'slash', effect: 'armorBreak', shootProj: false };
+  }
+  if (s.includes('pierce') || s.includes('thrust') || s.includes('lance') || s.includes('spear') || s.includes('needle') || s.includes('rail') || s.includes('frontier') || s.includes('vanguard')) {
+    return { pattern: 'pierce_thrust', cat9: 'single_target', vfxType: 'slash', animType: 'slide', effect: 'armorBreak', shootProj: s.includes('rail') };
+  }
+  if (s.includes('beam') || s.includes('laser') || s.includes('channel') || s.includes('drain') || s.includes('siphon') || s.includes('breath')) {
+    return { pattern: 'plasma_beam', cat9: 'aoe', vfxType: 'beam', animType: 'cast', effect: 'armorBreak', shootProj: false };
+  }
+  if (s.includes('lightning') || s.includes('arc') || s.includes('electric') || s.includes('thunder') || s.includes('volt') || s.includes('conduct') || s.includes('current') || s.includes('urchin')) {
+    return { pattern: 'lightning_spear', cat9: 'aoe', vfxType: 'lightning', animType: 'cast', effect: 'stun', shootProj: false };
+  }
+  if (s.includes('meteor') || s.includes('comet') || s.includes('crater') || s.includes('debris') || s.includes('bolide') || s.includes('shore') || s.includes('quake') || s.includes('stone') || s.includes('earth')) {
+    return { pattern: 'meteor_drop', cat9: 'aoe', vfxType: 'meteor', animType: 'cast', effect: 'airborne', shootProj: false };
+  }
+  if (s.includes('barrier') || s.includes('shield') || s.includes('ward') || s.includes('guard') || s.includes('bastion') || s.includes('force field') || s.includes('spacefield')) {
+    return { pattern: 'energy_dome', cat9: 'defensive', vfxType: 'holy', animType: 'counter', effect: 'shield', shootProj: false };
+  }
+  if (s.includes('portal') || s.includes('rift') || s.includes('horizon') || s.includes('singularity') || s.includes('void') || s.includes('dissolve') || s.includes('fracture') || s.includes('umbra') || s.includes('shadow') || s.includes('eclipse')) {
+    const isHole = s.includes('singularity') || s.includes('horizon') || s.includes('umbra') || (seedIndex % 2 === 1);
+    return {
+      pattern: isHole ? 'black_hole_devour' : 'void_rift',
+      cat9: 'teleportation',
+      vfxType: 'portal',
+      animType: 'cast',
+      effect: 'armorBreak',
+      shootProj: false,
+    };
+  }
+  if (s.includes('vortex') || s.includes('tornado') || s.includes('gale') || s.includes('swirl') || s.includes('tempest') || s.includes('wind') || s.includes('pyre') || s.includes('kiln') || s.includes('plume') || s.includes('smoke') || s.includes('flame') || s.includes('fire')) {
+    return { pattern: 'fire_tornado', cat9: 'aoe', vfxType: 'tornado', animType: 'vortex', effect: 'airborne', shootProj: false };
+  }
+  if (s.includes('ice') || s.includes('frost') || s.includes('crystal') || s.includes('snow') || s.includes('freeze') || s.includes('prism') || s.includes('shard')) {
+    return { pattern: 'ice_storm', cat9: 'cc_support', vfxType: 'ice', animType: 'cast', effect: 'slow', shootProj: false };
+  }
+  if (s.includes('volley') || s.includes('barrage') || s.includes('rain') || s.includes('arrow') || s.includes('bow') || s.includes('crossbow') || s.includes('babylon') || s.includes('arsenal') || s.includes('siege') || s.includes('missile') || s.includes('spaceweapon')) {
+    return { pattern: 'sword_rain', cat9: 'aoe', vfxType: 'slash', animType: 'ranged', effect: 'armorBreak', shootProj: s.includes('arrow') || s.includes('bow') || s.includes('crossbow') || s.includes('missile') };
+  }
+  if (s.includes('orb') || s.includes('projectile') || s.includes('phaser') || s.includes('cannon') || s.includes('dart')) {
+    return { pattern: 'cosmic_explosion', cat9: 'single_target', vfxType: 'galaxy', animType: 'ranged', effect: 'armorBreak', shootProj: true };
+  }
+  if (s.includes('nova') || s.includes('explosion') || s.includes('blast') || s.includes('burst') || s.includes('bloom') || s.includes('supernova') || s.includes('cataclysm') || s.includes('judgment') || s.includes('conflux') || s.includes('impact') || s.includes('splash') || s.includes('ripple') || s.includes('wave') || s.includes('breaker') || s.includes('tide') || s.includes('waterfall')) {
+    return { pattern: 'shockwave_nova', cat9: 'ultimate', vfxType: 'shockwave', animType: 'cast', effect: 'airborne', shootProj: false };
+  }
+  if (s.includes('serpent') || s.includes('dragon') || s.includes('mythos') || s.includes('summon') || s.includes('spirit') || s.includes('grove') || s.includes('biome') || s.includes('butterfly')) {
+    const isDragon = s.includes('dragon') || s.includes('serpent') || s.includes('mythos');
+    return {
+      pattern: isDragon ? 'dragon_breath' : 'spirit_summon',
+      cat9: 'summoning',
+      vfxType: isDragon ? 'dragon' : 'holy',
+      animType: 'cast',
+      effect: 'summon',
+      shootProj: false,
+    };
+  }
+  if (s.includes('time') || s.includes('chrono') || s.includes('astrolabe') || s.includes('loom') || s.includes('psyche') || s.includes('curse') || s.includes('grimoire') || s.includes('web')) {
+    return { pattern: 'time_crystal', cat9: 'cc_support', vfxType: 'galaxy', animType: 'cast', effect: 'timeFreeze', shootProj: false };
+  }
+  if (s.includes('transform') || s.includes('avatar') || s.includes('empower') || s.includes('archmage') || s.includes('ultimate')) {
+    return { pattern: 'avatar_transform', cat9: 'transformation', vfxType: 'holy', animType: 'transform', effect: 'transform', shootProj: false };
+  }
+  if (s.includes('ring') || s.includes('circle') || s.includes('rune') || s.includes('aura') || s.includes('halo') || s.includes('spell') || s.includes('ritual') || s.includes('heal') || s.includes('tracks') || s.includes('vault') || s.includes('atlas')) {
+    return { pattern: 'qi_meridian', cat9: 'internal_energy', vfxType: 'holy', animType: 'cast', effect: 'lifesteal', shootProj: false };
+  }
+
+  // Deterministic spread across remaining varied shaders instead of collapsing everything to orbital_arcs
+  const fallbackPool: Array<{
+    pattern: SkillArchetypeVfxPattern;
+    cat9: SkillCategory9;
+    vfxType: LegacySkillVfxType;
+    animType: LegacySkillAnimType;
+    effect: LegacySkillEffectType;
+  }> = [
+    { pattern: 'shockwave_nova', cat9: 'aoe', vfxType: 'shockwave', animType: 'cast', effect: 'airborne' },
+    { pattern: 'plasma_beam', cat9: 'aoe', vfxType: 'beam', animType: 'cast', effect: 'armorBreak' },
+    { pattern: 'crescent_slash', cat9: 'single_target', vfxType: 'slash', animType: 'slash', effect: 'armorBreak' },
+    { pattern: 'fire_tornado', cat9: 'aoe', vfxType: 'tornado', animType: 'vortex', effect: 'airborne' },
+    { pattern: 'lightning_spear', cat9: 'aoe', vfxType: 'lightning', animType: 'cast', effect: 'stun' },
+    { pattern: 'void_rift', cat9: 'teleportation', vfxType: 'portal', animType: 'cast', effect: 'armorBreak' },
+    { pattern: 'energy_dome', cat9: 'defensive', vfxType: 'holy', animType: 'counter', effect: 'shield' },
+    { pattern: 'cosmic_explosion', cat9: 'ultimate', vfxType: 'galaxy', animType: 'cast', effect: 'airborne' },
+    { pattern: 'qi_meridian', cat9: 'internal_energy', vfxType: 'holy', animType: 'cast', effect: 'lifesteal' },
+    { pattern: 'orbital_arcs', cat9: 'aoe', vfxType: 'galaxy', animType: 'cast', effect: 'none' },
+  ];
+  let hash = seedIndex;
+  for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  const pick = fallbackPool[hash % fallbackPool.length];
+  return { ...pick, shootProj: false };
+}
+
+function prettyLabel(raw: string): string {
+  return raw
+    .replace(/^blk-/, '')
+    .replaceAll('-', ' ')
+    .replace(/\b\w/g, (m) => m.toUpperCase());
+}
+
+const ETERU_7_REACTIONS: ReadonlyArray<[string, number, string, string, string, SkillElement]> = [
+  ['dissolve', 977, 'Phân Rã Dịch Chuyển (Disintegration)', 'Teleport / Blink', 'Cắt phân rã đồng bộ cơ thể, viền sáng và vũ khí khi dịch chuyển.', 'void'],
+  ['conduct', 518, 'Vũng Nước Dẫn Điện (Charged Puddle)', 'Lightning / Chain', 'Dòng điện phụ lan dọc theo bề mặt ẩm ướt giữa các mục tiêu.', 'lightning'],
+  ['freeze', 476, 'Sóng Băng Đóng Cứng (Frozen Wave)', 'Blade wave / Ice skin', 'Làn sóng chuyển động hóa băng cục bộ; trúng khiên lần hai tách mảnh băng.', 'ice'],
+  ['cuts', 317, 'Đỡ Đòn Hoàn Hảo (Perfect Parry)', 'Sword vs Shield', 'Vết chém có hướng in trực tiếp lên khiên thép hoặc kính trước khi vỡ.', 'physical'],
+  ['shore', 4601, 'Thiên Thạch Chạm Nước (Asteroid Shore)', 'Meteor / Comet', 'Thiên thạch lao xuống theo mực nước tạo sóng trào xung kích.', 'fire'],
+  ['drain', 678, 'Hút Linh Lực (Mana Drain)', 'Beam / Channel', 'Rút xung năng lượng chạy ngược theo dải sáng về bàn tay thi triển.', 'holy'],
+  ['bloom', 577, 'Sinh Trưởng Hồi Sinh (Regrowth)', 'Sky volley / Rain', 'Mỗi đòn trúng đích gieo hạt mầm nở hoa trên đồng cỏ.', 'nature'],
+];
+
+function buildAllEteruWarehouseSpecs(startSlot: number): {
+  specs: RawSkillSpec[];
+  blockRange: [number, number];
+  partRange: [number, number];
+  reactionRange: [number, number];
+  miniRange: [number, number];
+  presetRange: [number, number];
+} {
+  const specs: RawSkillSpec[] = [];
+  let slot = startSlot;
+
+  // 1. 59 Native Blocks
+  const blockStart = slot;
+  const blockRows = eteruManifest.blocks as Array<[string, string, string, string, string, string, string, number]>;
+  for (let i = 0; i < blockRows.length; i++) {
+    const [id, name, desc, type, role, rawEl, scale, dur] = blockRows[i];
+    const el = mapEteruElement(rawEl, `${id} ${name} ${type}`);
+    const mapped = mapEteruPattern(type, `${id} ${name} ${role}`, i);
+    const isLarge = scale === 'large' || scale === 'huge' || mapped.cat9 === 'ultimate';
+    specs.push({
+      slot,
+      customSkillId: `SK-BLK-${slot}`,
+      name: `${name} [Khối]`,
+      cat9: mapped.cat9,
+      element: el,
+      rarity: isLarge ? 'legendary' : i % 3 === 0 ? 'epic' : 'rare',
+      pattern: mapped.pattern,
+      animType: mapped.animType,
+      vfxType: mapped.vfxType,
+      effect: mapped.effect,
+      dmg: Number((2.65 + (i % 7) * 0.24 + (isLarge ? 0.65 : 0)).toFixed(2)),
+      cd: Number(Math.max(2.6, Math.min(7.5, dur * 1.45 + 1.8)).toFixed(1)),
+      mp: isLarge ? 28 : 18,
+      range: isLarge ? 17.0 : 14.5,
+      radius: isLarge ? 7.2 : 5.2,
+      castTime: 0.14,
+      knock: isLarge ? 8.8 : 6.0,
+      projSpeed: mapped.shootProj ? 28 : 0,
+      multiHit: mapped.cat9 === 'aoe' || i % 4 === 0,
+      cameraHint: isLarge ? 'skill' : 'none',
+      description: `Khối Eteru #${i + 1}/${blockRows.length} (${id}): ${desc}`,
+      eteruKind: 'block',
+      eteruRefId: id,
+      eteruBlockId: id,
+    });
+    slot++;
+  }
+  const blockEnd = slot - 1;
+
+  // 2. 200 Block Parts
+  const partStart = slot;
+  const partRows = eteruManifest.parts as Array<[string, string, string, string, string, string, string, number]>;
+  for (let i = 0; i < partRows.length; i++) {
+    const [id, blockId, blockName, partKey, type, role, rawEl, dur] = partRows[i];
+    const el = mapEteruElement(rawEl, `${blockId} ${partKey} ${type}`);
+    const mapped = mapEteruPattern(partKey, `${blockId} ${type} ${role}`, i);
+    specs.push({
+      slot,
+      customSkillId: `SK-PRT-${slot}`,
+      name: `${prettyLabel(partKey)} · ${blockName} [Phần]`,
+      cat9: mapped.cat9,
+      element: el,
+      rarity: i % 15 === 0 ? 'legendary' : i % 5 === 0 ? 'epic' : 'rare',
+      pattern: mapped.pattern,
+      animType: mapped.animType,
+      vfxType: mapped.vfxType,
+      effect: mapped.effect,
+      dmg: Number((2.2 + (i % 6) * 0.19).toFixed(2)),
+      cd: Number(Math.max(2.2, Math.min(6.4, dur * 1.2 + 1.4)).toFixed(1)),
+      mp: 14 + (i % 4) * 3,
+      range: 13.5 + (i % 5) * 1.1,
+      radius: 4.4 + (i % 4) * 0.7,
+      castTime: 0.12,
+      knock: 5.0 + (i % 4) * 0.9,
+      projSpeed: mapped.shootProj ? 30 : 0,
+      multiHit: i % 5 === 0,
+      cameraHint: 'none',
+      description: `Phần khối Eteru #${i + 1}/${partRows.length}: Tách riêng phần "${partKey}" từ khối ${blockName} (${blockId}).`,
+      eteruKind: 'part',
+      eteruRefId: id,
+      eteruBlockId: blockId,
+      eteruPartKey: partKey,
+    });
+    slot++;
+  }
+  const partEnd = slot - 1;
+
+  // 3. 7 Surface Reactions
+  const reactionStart = slot;
+  for (let i = 0; i < ETERU_7_REACTIONS.length; i++) {
+    const [key, presetId, titleVi, trigger, summary, el] = ETERU_7_REACTIONS[i];
+    const mapped = mapEteruPattern(key, trigger, i);
+    specs.push({
+      slot,
+      customSkillId: `SK-RXN-${slot}`,
+      name: `${titleVi} [Phản Ứng]`,
+      cat9: 'ultimate',
+      element: el,
+      rarity: 'mythic',
+      pattern: mapped.pattern,
+      animType: 'cast',
+      vfxType: mapped.vfxType,
+      effect: mapped.effect,
+      dmg: 3.95 + (i % 3) * 0.25,
+      cd: 7.2,
+      mp: 34,
+      range: 16.5,
+      radius: 7.8,
+      castTime: 0.18,
+      knock: 9.2,
+      multiHit: true,
+      cameraHint: 'skill',
+      description: `Phản ứng bề mặt Eteru #${i + 1}/7 (${trigger}): ${summary}`,
+      eteruKind: 'reaction',
+      eteruRefId: key,
+      eteruReactionKey: key,
+      eteruPresetId: presetId,
+    });
+    slot++;
+  }
+  const reactionEnd = slot - 1;
+
+  // 4. 561 Minis
+  const miniStart = slot;
+  const miniRows = eteruManifest.minis as Array<[string, number, string, string, string, string, string, number]>;
+  for (let i = 0; i < miniRows.length; i++) {
+    const [id, presetId, presetName, label, kind, pack, rawEl, dur] = miniRows[i];
+    const el = mapEteruElement(rawEl, `${kind} ${pack} ${label} ${presetName}`);
+    const mapped = mapEteruPattern(kind, `${pack} ${label} ${presetName}`, i);
+    specs.push({
+      slot,
+      customSkillId: `SK-MIN-${slot}`,
+      name: `${label} · ${presetName} [Mini]`,
+      cat9: mapped.cat9,
+      element: el,
+      rarity: i % 20 === 0 ? 'epic' : i % 4 === 0 ? 'rare' : 'common',
+      pattern: mapped.pattern,
+      animType: mapped.animType,
+      vfxType: mapped.vfxType,
+      effect: mapped.effect,
+      dmg: Number((1.95 + (i % 6) * 0.17).toFixed(2)),
+      cd: Number(Math.max(2.0, Math.min(5.8, dur * 1.1 + 1.2)).toFixed(1)),
+      mp: 12 + (i % 4) * 3,
+      range: 14.0 + (i % 6) * 0.9,
+      radius: 4.0 + (i % 4) * 0.65,
+      castTime: 0.12,
+      knock: 4.4 + (i % 4) * 0.8,
+      projSpeed: mapped.shootProj ? 30 : 0,
+      multiHit: i % 6 === 0,
+      cameraHint: 'none',
+      description: `Hiệu ứng Mini Eteru #${i + 1}/${miniRows.length} (${pack} · preset #${presetId}): ${label} từ ${presetName}.`,
+      eteruKind: 'mini',
+      eteruRefId: id,
+      eteruPresetId: presetId,
+      eteruMiniId: id,
+    });
+    slot++;
+  }
+  const miniEnd = slot - 1;
+
+  // 5. 5,064 Full VFX Presets
+  const presetStart = slot;
+  const presetRows = eteruManifest.presets as Array<[number, string, string, string, string, string, number, string]>;
+  for (let i = 0; i < presetRows.length; i++) {
+    const [presetId, shortName, category, pack, kind, rawEl, dur, scaleTag] = presetRows[i];
+    const el = mapEteruElement(rawEl, `${pack} ${category} ${shortName} ${kind}`);
+    const mapped = mapEteruPattern(kind, `${category} ${pack} ${shortName}`, presetId);
+    const isHuge = scaleTag === 'huge' || scaleTag === 'large' || scaleTag === 'epic';
+    const rarity: SkillRarity =
+      presetId % 50 === 0
+        ? 'mythic'
+        : isHuge || presetId % 16 === 0
+          ? 'legendary'
+          : presetId % 6 === 0
+            ? 'epic'
+            : presetId % 2 === 0
+              ? 'rare'
+              : 'common';
+    const dmgBase = 2.05 + (presetId % 8) * 0.18 + (isHuge ? 0.85 : 0);
+    specs.push({
+      slot,
+      customSkillId: `SK-VFX-${presetId}`,
+      name: `${shortName} (${pack})`,
+      cat9: mapped.cat9,
+      element: el,
+      rarity,
+      pattern: mapped.pattern,
+      animType: mapped.animType,
+      vfxType: mapped.vfxType,
+      effect: mapped.effect,
+      dmg: Number(dmgBase.toFixed(2)),
+      cd: Number(Math.max(2.2, Math.min(8.2, dur * 1.15 + (isHuge ? 2.4 : 1.2))).toFixed(1)),
+      mp: isHuge ? 28 : 14 + (presetId % 5) * 2,
+      range: isHuge ? 18.0 : 14.0 + (presetId % 5) * 1.0,
+      radius: isHuge ? 7.6 : 4.2 + (presetId % 4) * 0.75,
+      castTime: isHuge ? 0.16 : 0.12,
+      knock: isHuge ? 9.2 : 4.8 + (presetId % 5) * 0.85,
+      projSpeed: mapped.shootProj ? 28 + (presetId % 5) * 1.5 : 0,
+      multiHit: isHuge || presetId % 5 === 0,
+      cameraHint: rarity === 'mythic' ? 'skill' : 'none',
+      description: `Hiệu ứng Eteru #${presetId} · Gói ${pack} · Loại ${category} (${kind}).`,
+      eteruKind: 'preset',
+      eteruRefId: String(presetId),
+      eteruPresetId: presetId,
+    });
+    slot++;
+  }
+  const presetEnd = slot - 1;
+
+  return {
+    specs,
+    blockRange: [blockStart, blockEnd],
+    partRange: [partStart, partEnd],
+    reactionRange: [reactionStart, reactionEnd],
+    miniRange: [miniStart, miniEnd],
+    presetRange: [presetStart, presetEnd],
+  };
+}
+
 let catalogInitialized = false;
+export const ETERU_WAREHOUSE_SKILL_COUNTS = {
+  attacks: RAW_ETERU_39_SPECS.length,
+  blocks: (eteruManifest.blocks as unknown[]).length,
+  parts: (eteruManifest.parts as unknown[]).length,
+  reactions: ETERU_7_REACTIONS.length,
+  minis: (eteruManifest.minis as unknown[]).length,
+  presets: (eteruManifest.presets as unknown[]).length,
+};
+export let ETERU_SKILL_RANGES = {
+  attackRange: [1021, 1059] as [number, number],
+  blockRange: [1060, 1118] as [number, number],
+  partRange: [1119, 1318] as [number, number],
+  reactionRange: [1319, 1325] as [number, number],
+  miniRange: [1326, 1886] as [number, number],
+  presetRange: [1887, 6950] as [number, number],
+};
 
 export function ensureSkillCatalog220(): SkillDefinition[] {
   if (!catalogInitialized) {
     catalogInitialized = true;
-    const fullSpecs = [...RAW_220_SPECS, ...buildRanged800Expansion()];
+    const extra = buildAllEteruWarehouseSpecs(1060);
+    ETERU_SKILL_RANGES = {
+      attackRange: [1021, 1059],
+      blockRange: extra.blockRange,
+      partRange: extra.partRange,
+      reactionRange: extra.reactionRange,
+      miniRange: extra.miniRange,
+      presetRange: extra.presetRange,
+    };
+    const fullSpecs = [
+      ...RAW_220_SPECS,
+      ...buildRanged800Expansion(),
+      ...RAW_ETERU_39_SPECS,
+      ...extra.specs,
+    ];
     const defs = fullSpecs.map(makeSkillDef);
     SkillRegistry.registerBatch(defs);
   }
   return SkillRegistry.getAll();
 }
+
 

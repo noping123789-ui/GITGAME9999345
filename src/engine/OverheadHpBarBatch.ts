@@ -161,11 +161,28 @@ export class OverheadHpBarBatch {
     this.borderMesh.count = this.count;
     this.trackMesh.count = this.count;
     this.fillMesh.count = this.count;
+    if (this.count === 0) return;
+    const matRange = this.count * 16;
+    const colRange = this.count * 3;
+    this.borderMesh.instanceMatrix.clearUpdateRanges();
+    this.borderMesh.instanceMatrix.addUpdateRange(0, matRange);
     this.borderMesh.instanceMatrix.needsUpdate = true;
+    this.trackMesh.instanceMatrix.clearUpdateRanges();
+    this.trackMesh.instanceMatrix.addUpdateRange(0, matRange);
     this.trackMesh.instanceMatrix.needsUpdate = true;
+    this.fillMesh.instanceMatrix.clearUpdateRanges();
+    this.fillMesh.instanceMatrix.addUpdateRange(0, matRange);
     this.fillMesh.instanceMatrix.needsUpdate = true;
-    if (this.borderMesh.instanceColor) this.borderMesh.instanceColor.needsUpdate = true;
-    if (this.fillMesh.instanceColor) this.fillMesh.instanceColor.needsUpdate = true;
+    if (this.borderMesh.instanceColor) {
+      this.borderMesh.instanceColor.clearUpdateRanges();
+      this.borderMesh.instanceColor.addUpdateRange(0, colRange);
+      this.borderMesh.instanceColor.needsUpdate = true;
+    }
+    if (this.fillMesh.instanceColor) {
+      this.fillMesh.instanceColor.clearUpdateRanges();
+      this.fillMesh.instanceColor.addUpdateRange(0, colRange);
+      this.fillMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   public dispose() {

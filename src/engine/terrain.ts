@@ -268,33 +268,41 @@ export function createTerrainSystem(
 
   const eastAltarBaseY = getMeshHeightAt(EAST_SANCTUARY_CENTER.x, EAST_SANCTUARY_CENTER.y);
   const westBastionBaseY = getMeshHeightAt(WEST_FORTRESS_CENTER.x, WEST_FORTRESS_CENTER.y);
+  const bridgeRiverZs = bridgeXs.map((bx) => riverCenterZ(bx));
+  const EAST_R_SQ = 21.5 * 21.5;
+  const WEST_R_SQ = 23.5 * 23.5;
 
   const getHeightAt = (x: number, z: number): number => {
     let h = getMeshHeightAt(x, z);
 
     // Crystal Bridge Decks (top surface at y = 4.02, ends ramped smoothly)
-    for (let b = 0; b < bridgeXs.length; b++) {
-      const bx = bridgeXs[b];
-      if (Math.abs(x - bx) <= 7.65) {
-        const dz = Math.abs(z - riverCenterZ(bx));
-        if (dz <= 28.5) {
-          const ramp = 1 - smoothstep(24.5, 28.5, dz);
-          h = Math.max(h, THREE.MathUtils.lerp(h, 4.02, ramp));
+    if (z >= -351 && z <= -169) {
+      for (let b = 0; b < bridgeXs.length; b++) {
+        if (Math.abs(x - bridgeXs[b]) <= 7.65) {
+          const dz = Math.abs(z - bridgeRiverZs[b]);
+          if (dz <= 28.5) {
+            const ramp = 1 - smoothstep(24.5, 28.5, dz);
+            h = Math.max(h, THREE.MathUtils.lerp(h, 4.02, ramp));
+          }
         }
       }
     }
 
-    // Eastern Sky-Sword Altar Deck
-    const dEast = Math.hypot(x - EAST_SANCTUARY_CENTER.x, z - EAST_SANCTUARY_CENTER.y);
-    if (dEast < 21.5) {
-      const ramp = 1 - smoothstep(17.5, 21.5, dEast);
+    // Eastern Sky-Sword Altar Deck (squared-distance fast reject)
+    const edx = x - EAST_SANCTUARY_CENTER.x;
+    const edz = z - EAST_SANCTUARY_CENTER.y;
+    const eastSq = edx * edx + edz * edz;
+    if (eastSq < EAST_R_SQ) {
+      const ramp = 1 - smoothstep(17.5, 21.5, Math.sqrt(eastSq));
       h = Math.max(h, THREE.MathUtils.lerp(h, eastAltarBaseY + 1.72, ramp));
     }
 
-    // Western Siege Bastion Deck
-    const dWest = Math.hypot(x - WEST_FORTRESS_CENTER.x, z - WEST_FORTRESS_CENTER.y);
-    if (dWest < 23.5) {
-      const ramp = 1 - smoothstep(19.5, 23.5, dWest);
+    // Western Siege Bastion Deck (squared-distance fast reject)
+    const wdx = x - WEST_FORTRESS_CENTER.x;
+    const wdz = z - WEST_FORTRESS_CENTER.y;
+    const westSq = wdx * wdx + wdz * wdz;
+    if (westSq < WEST_R_SQ) {
+      const ramp = 1 - smoothstep(19.5, 23.5, Math.sqrt(westSq));
       h = Math.max(h, THREE.MathUtils.lerp(h, westBastionBaseY + 2.12, ramp));
     }
 
@@ -385,6 +393,11 @@ export function createTerrainSystem(
   waterMesh.position.set(0, WATER_LEVEL, -260);
   waterMesh.visible = mapConfig?.waterEnabled !== false;
   waterMesh.name = 'CrystalRiverWater';
+
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  waterMesh.matrixAutoUpdate = false;
+  waterMesh.updateMatrix();
 
   return {
     mesh,

@@ -13,6 +13,7 @@ interface PendingThunder {
 
 export class EnvironmentAudioEngine {
   private started = false;
+  private boundCtx: AudioContext | null = null;
 
   // Continuous Wind Synthesizer
   private windSrc: AudioBufferSourceNode | null = null;
@@ -35,10 +36,16 @@ export class EnvironmentAudioEngine {
   constructor(private readonly mixer: AudioMixer) {}
 
   private ensureLoops(ctx: AudioContext, envBus: AudioNode) {
-    if (this.started) return;
+    if (this.started && this.boundCtx === ctx) return;
+    if (this.started && this.boundCtx !== ctx) {
+      this.dispose();
+    }
+    if (ctx.state === 'closed') return;
     if (!this.mixer.noisePink || !this.mixer.noiseWhite || !this.mixer.noiseBrown) return;
+    this.boundCtx = ctx;
     this.started = true;
     const now = ctx.currentTime;
+    const nyquistMax = Math.max(1000, (ctx.sampleRate || 44100) * 0.45);
 
     // 1. Speed & Weather Reactive Wind Loop
     const wSrc = ctx.createBufferSource();
@@ -46,7 +53,7 @@ export class EnvironmentAudioEngine {
     wSrc.loop = true;
     const wFilter = ctx.createBiquadFilter();
     wFilter.type = 'bandpass';
-    wFilter.frequency.setValueAtTime(320, now);
+    wFilter.frequency.setValueAtTime(Math.min(320, nyquistMax), now);
     wFilter.Q.setValueAtTime(1.2, now);
     const wGain = ctx.createGain();
     wGain.gain.setValueAtTime(0.015, now);
@@ -62,7 +69,7 @@ export class EnvironmentAudioEngine {
     rSrc.loop = true;
     const rFilter = ctx.createBiquadFilter();
     rFilter.type = 'bandpass';
-    rFilter.frequency.setValueAtTime(2200, now);
+    rFilter.frequency.setValueAtTime(Math.min(2200, nyquistMax), now);
     rFilter.Q.setValueAtTime(0.65, now);
     const rGain = ctx.createGain();
     rGain.gain.setValueAtTime(0.0001, now);
@@ -78,7 +85,7 @@ export class EnvironmentAudioEngine {
     wtSrc.loop = true;
     const wtFilter = ctx.createBiquadFilter();
     wtFilter.type = 'lowpass';
-    wtFilter.frequency.setValueAtTime(680, now);
+    wtFilter.frequency.setValueAtTime(Math.min(680, nyquistMax), now);
     const wtGain = ctx.createGain();
     wtGain.gain.setValueAtTime(0.0001, now);
     wtSrc.connect(wtFilter).connect(wtGain).connect(envBus);
@@ -121,40 +128,52 @@ export class EnvironmentAudioEngine {
 
     const ctx = this.mixer.ensureContext();
     const envBus = this.mixer.getBusNode('environment');
-    if (!ctx || !envBus) return;
-    this.ensureLoops(ctx, envBus);
+    if (!ctx || !envBus || ctx.state === 'closed') return;
+    try {
+      this.ensureLoops(ctx, envBus);
+    } catch {
+      return;
+    }
 
     const now = ctx.currentTime;
-    const isSheltered = params.reverbEnv === 'cave' || params.reverbEnv === 'temple';
+    const isSheltered = params.reverbEnv === 'cave' || params.reverbEnv === 'temple' || params.reverbEnv === 'enclosed';
+    const safeSpeed = Number.isFinite(params.playerSpeed) ? Math.max(0, params.playerSpeed) : 0;
+    const safeAlt = Number.isFinite(params.altitudeMeters) ? Math.max(0, params.altitudeMeters) : 0;
+    const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
 
-    // 1. Dynamic Wind proportional to Player Speed + Altitude + Weather + Biome
-    const speedRatio = Math.min(1, params.playerSpeed / 38);
-    const altBoost = Math.min(0.4, params.altitudeMeters / 35);
-    const weatherWind = params.weather === 'storm' ? 0.45 : params.weather === 'ash' ? 0.38 : params.weather === 'eclipse' ? 0.25 : 0.1;
-    const biomeWind = params.biome === 'highlands' || params.mapId === 'snow_mountain' || params.mapId === 'sky_island' ? 0.22 : 0.05;
-    const shelterAtten = isSheltered ? 0.35 : 1.0;
+    try {
+      // 1. Dynamic Wind proportional to Player Speed + Altitude + Weather + Biome
+      const speedRatio = Math.min(1, safeSpeed / 38);
+      const altBoost = Math.min(0.4, safeAlt / 35);
+      const weatherWind = params.weather === 'storm' ? 0.45 : params.weather === 'ash' ? 0.38 : params.weather === 'eclipse' ? 0.25 : 0.1;
+      const biomeWind = params.biome === 'highlands' || params.mapId === 'snow_mountain' || params.mapId === 'sky_island' ? 0.22 : 0.05;
+      const shelterAtten = isSheltered ? 0.35 : 1.0;
 
-    const windVol = Math.min(0.19, (0.014 + speedRatio * 0.095 + altBoost * 0.045 + weatherWind * 0.05 + biomeWind * 0.03) * shelterAtten);
-    const windFreq = 260 + speedRatio * 1450 + altBoost * 420 + Math.sin(elapsed * 0.7) * 85;
-    if (this.windGain && this.windFilter) {
-      this.windGain.gain.setTargetAtTime(windVol, now, 0.12);
-      this.windFilter.frequency.setTargetAtTime(Math.min(3400, windFreq), now, 0.12);
-    }
+      const nyquistMax = Math.max(1000, (ctx.sampleRate || 44100) * 0.45);
+      const windVol = Math.max(0.0001, Math.min(0.048, (0.005 + speedRatio * 0.018 + altBoost * 0.012 + weatherWind * 0.018 + biomeWind * 0.01) * shelterAtten));
+      const windFreq = Math.max(110, Math.min(Math.min(920, nyquistMax), 180 + speedRatio * 340 + altBoost * 160 + Math.sin(safeElapsed * 0.7) * 45));
+      if (this.windGain && this.windFilter) {
+        this.windGain.gain.setTargetAtTime(windVol, now, 0.14);
+        this.windFilter.frequency.setTargetAtTime(windFreq, now, 0.14);
+      }
 
-    // 2. Storm Rain Volume & Shelter Filtering (clear outdoors vs muffled inside cave/temple)
-    if (this.rainGain && this.rainFilter) {
-      const targetRain = params.weather === 'storm' ? (isSheltered ? 0.045 : 0.115) : 0.0001;
-      const targetRainHz = isSheltered ? 580 : 2400;
-      this.rainGain.gain.setTargetAtTime(targetRain, now, 0.35);
-      this.rainFilter.frequency.setTargetAtTime(targetRainHz, now, 0.35);
-    }
+      // 2. Storm Rain Volume & Shelter Filtering (clear outdoors vs muffled inside cave/temple/enclosed)
+      if (this.rainGain && this.rainFilter) {
+        const targetRain = params.weather === 'storm' ? (isSheltered ? 0.045 : 0.115) : 0.0001;
+        const targetRainHz = Math.min(nyquistMax, isSheltered ? 580 : 2400);
+        this.rainGain.gain.setTargetAtTime(targetRain, now, 0.35);
+        this.rainFilter.frequency.setTargetAtTime(targetRainHz, now, 0.35);
+      }
 
-    // 3. River / Ocean / Waterfall Ambient Flow
-    if (this.waterGain && this.waterFilter) {
-      const hasWater = params.nearWater || params.biome === 'river' || params.mapId === 'sky_island';
-      const targetWater = hasWater ? (params.biome === 'river' ? 0.095 : 0.045) : 0.0001;
-      this.waterGain.gain.setTargetAtTime(targetWater, now, 0.3);
-      this.waterFilter.frequency.setTargetAtTime(params.biome === 'river' ? 920 : 540, now, 0.3);
+      // 3. River / Ocean / Waterfall Ambient Flow
+      if (this.waterGain && this.waterFilter) {
+        const hasWater = params.nearWater || params.biome === 'river' || params.mapId === 'sky_island';
+        const targetWater = hasWater ? (params.biome === 'river' ? 0.095 : 0.045) : 0.0001;
+        this.waterGain.gain.setTargetAtTime(targetWater, now, 0.3);
+        this.waterFilter.frequency.setTargetAtTime(Math.min(nyquistMax, params.biome === 'river' ? 920 : 540), now, 0.3);
+      }
+    } catch {
+      // Ignore transient AudioParam automation errors
     }
 
     // 4. Process Speed-of-Sound Delayed Thunder Strikes
@@ -163,7 +182,11 @@ export class EnvironmentAudioEngine {
       th.delay -= realDt;
       if (th.delay <= 0) {
         this.pendingThunders.splice(i, 1);
-        this.playThunderRoll(th.x, th.y, th.z, th.distance);
+        try {
+          this.playThunderRoll(th.x, th.y, th.z, th.distance);
+        } catch {
+          // Keep environment loop alive
+        }
       }
     }
 
@@ -172,7 +195,11 @@ export class EnvironmentAudioEngine {
       this.natureAccentTimer -= realDt;
       if (this.natureAccentTimer <= 0) {
         this.natureAccentTimer = 3.2 + Math.random() * 4.5;
-        this.playBiomeAccent(params.biome, params.mapId, params.weather, params.listenerPos);
+        try {
+          this.playBiomeAccent(params.biome, params.mapId, params.weather, params.listenerPos);
+        } catch {
+          // Keep environment loop alive
+        }
       }
     }
   }
@@ -185,21 +212,26 @@ export class EnvironmentAudioEngine {
       maxDistance: 600,
       bypassCulling: true,
       reverbSend: 0.45,
+      sourceId: 'env_thunder',
+      eventId: 'thunder_roll',
     });
     if (!route || !this.mixer.noiseBrown) return;
     const { ctx, now, input } = route;
 
     // Initial crack if close
+    const nyquistMax = Math.max(1000, (ctx.sampleRate || 44100) * 0.45);
     if (distance < 150 && this.mixer.noiseWhite) {
       const crack = ctx.createBufferSource();
       crack.buffer = this.mixer.noiseWhite;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1400 - distance * 5, now);
+      const safeDist = Number.isFinite(distance) ? Math.max(0, distance) : 60;
+      bp.frequency.setValueAtTime(Math.max(120, Math.min(nyquistMax, 1400 - safeDist * 5)), now);
       const cg = ctx.createGain();
-      cg.gain.setValueAtTime(0.18 * Math.max(0.25, 1 - distance / 180), now);
+      cg.gain.setValueAtTime(0.18 * Math.max(0.25, 1 - safeDist / 180), now);
       cg.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
       crack.connect(bp).connect(cg).connect(input);
+      route.trackNode(crack, 0.3);
       crack.start(now);
       crack.stop(now + 0.28);
     }
@@ -209,13 +241,14 @@ export class EnvironmentAudioEngine {
     roll.buffer = this.mixer.noiseBrown;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(340, now);
+    lp.frequency.setValueAtTime(Math.min(340, nyquistMax), now);
     lp.frequency.exponentialRampToValueAtTime(75, now + 1.5);
     const rg = ctx.createGain();
     rg.gain.setValueAtTime(0.001, now);
     rg.gain.linearRampToValueAtTime(0.28, now + 0.14);
     rg.gain.exponentialRampToValueAtTime(0.001, now + 1.65);
     roll.connect(lp).connect(rg).connect(input);
+    route.trackNode(roll, 1.75);
     roll.start(now);
     roll.stop(now + 1.7);
   }
@@ -239,6 +272,8 @@ export class EnvironmentAudioEngine {
         worldPos: { x: wx, y: listenerPos.y, z: wz },
         priority: 2,
         reverbSend: 0.25,
+        sourceId: 'env_volcano',
+        eventId: 'biome_ember',
       });
       if (!route) return;
       const osc = route.ctx.createOscillator();
@@ -249,6 +284,7 @@ export class EnvironmentAudioEngine {
       g.gain.setValueAtTime(0.06, route.now);
       g.gain.exponentialRampToValueAtTime(0.0008, route.now + 0.38);
       osc.connect(g).connect(route.input);
+      route.trackNode(osc, 0.42);
       osc.start(route.now);
       osc.stop(route.now + 0.4);
       return;
@@ -260,6 +296,8 @@ export class EnvironmentAudioEngine {
         worldPos: { x: wx, y: wy, z: wz },
         priority: 2,
         reverbSend: 0.6,
+        sourceId: 'env_cave',
+        eventId: 'biome_drip',
       });
       if (!route) return;
       const osc = route.ctx.createOscillator();
@@ -271,6 +309,7 @@ export class EnvironmentAudioEngine {
       g.gain.setValueAtTime(0.04, route.now);
       g.gain.exponentialRampToValueAtTime(0.0005, route.now + 0.22);
       osc.connect(g).connect(route.input);
+      route.trackNode(osc, 0.26);
       osc.start(route.now);
       osc.stop(route.now + 0.24);
       return;
@@ -282,6 +321,8 @@ export class EnvironmentAudioEngine {
         worldPos: { x: wx, y: wy + 4, z: wz },
         priority: 2,
         reverbSend: 0.2,
+        sourceId: 'env_forest',
+        eventId: 'biome_bird',
       });
       if (!route) return;
       const osc = route.ctx.createOscillator();
@@ -295,6 +336,7 @@ export class EnvironmentAudioEngine {
       g.gain.linearRampToValueAtTime(0.025, route.now + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0005, route.now + 0.16);
       osc.connect(g).connect(route.input);
+      route.trackNode(osc, 0.2);
       osc.start(route.now);
       osc.stop(route.now + 0.18);
       return;
@@ -306,6 +348,8 @@ export class EnvironmentAudioEngine {
         worldPos: { x: wx, y: wy, z: wz },
         priority: 2,
         reverbSend: 0.4,
+        sourceId: 'env_highlands',
+        eventId: 'biome_shimmer',
       });
       if (!route) return;
       const osc = route.ctx.createOscillator();
@@ -316,6 +360,7 @@ export class EnvironmentAudioEngine {
       g.gain.linearRampToValueAtTime(0.02, route.now + 0.08);
       g.gain.exponentialRampToValueAtTime(0.0005, route.now + 0.45);
       osc.connect(g).connect(route.input);
+      route.trackNode(osc, 0.5);
       osc.start(route.now);
       osc.stop(route.now + 0.48);
     }
@@ -333,9 +378,13 @@ export class EnvironmentAudioEngine {
     this.windSrc = null;
     this.rainSrc = null;
     this.waterSrc = null;
+    this.windFilter = null;
+    this.rainFilter = null;
+    this.waterFilter = null;
     this.windGain = null;
     this.rainGain = null;
     this.waterGain = null;
+    this.boundCtx = null;
     this.pendingThunders.length = 0;
     this.started = false;
   }

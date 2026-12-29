@@ -85,7 +85,7 @@ export type CameraAnglePreset =
 
 export type WeatherMode = 'clear' | 'ash' | 'storm' | 'eclipse';
 
-export type SkillGroupKey = 'core' | 'elemental' | 'spacetime' | 'martial' | 'summon' | 'ultimate';
+export type SkillGroupKey = 'core' | 'elemental' | 'spacetime' | 'martial' | 'summon' | 'ultimate' | 'eteru39';
 
 export type VoiceProfile = 'male' | 'female' | 'elder' | 'assassin' | 'titan';
 
@@ -169,6 +169,10 @@ export interface HudSnapshot {
   fps: number;
   frameTimeMs?: number;
   capacityFps?: number;
+  low1PctFps?: number;
+  frameP99Ms?: number;
+  turbo200Fps?: boolean;
+  turboRenderScale?: number;
   drawCalls: number;
   triangles: number;
   isSoftwareGl: boolean;
